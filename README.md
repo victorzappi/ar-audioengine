@@ -335,6 +335,12 @@ Besides the custom firmware with the CPU-buffer change, this needs:
   ```bash
   cat /sys/module/snd_soc_lpass_wsa_macro/parameters/fs_sync_va
   ```
+- **A kernel with the glink fix**, commit
+  [`cac96d6`](https://github.com/victorzappi/kernel/commit/cac96d678252) of the same fork.
+  The engine runs without it, but on the EVL kernel without it about 1 boot in 15 to 30
+  comes up with no sound card: the kernel's link to the ADSP breaks while it is set up.
+  On a kernel without that commit, build `qcom_glink_smem` from the fork as a module and
+  put it in `updates/` as above.
 - **The backend config** for the channels and rate. The engine also checks the channel
   counts against what the firmware reports.
 - **`--evl`**, with the audio thread on an isolated CPU (`-m`). Without EVL the loop polls
