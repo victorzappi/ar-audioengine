@@ -29,6 +29,8 @@
 #include "System/QnnSystemInterface.h"
 #include "System/QnnSystemContext.h"
 #include "System/QnnSystemDlc.h"
+#include "System/QnnSystemProfile.h"
+#include "HTP/QnnHtpProfile.h"
 
 namespace ar
 {
@@ -221,6 +223,16 @@ namespace ar
                 return rd == (size_t)n;
             }
 
+            // convert ProfileLevel type to QnnProfile_Level_t. Needed to keep header free of Qnn code
+            QnnProfile_Level_t toQnnProfileLevel(ProfileLevel p) {
+                switch (p)
+                {
+                case ProfileLevel::Basic: return QNN_PROFILE_LEVEL_BASIC;
+                case ProfileLevel::Detailed: return QNN_PROFILE_LEVEL_DETAILED;
+                default: return QNN_PROFILE_LEVEL_BASIC;
+                }
+            }
+
         } // namespace
 
         // =====================================================================
@@ -241,6 +253,7 @@ namespace ar
             Qnn_LogHandle_t logHandle = nullptr;
             Qnn_BackendHandle_t backend = nullptr;
             Qnn_ContextHandle_t context = nullptr;
+            Qnn_ProfileHandle_t profileHandle = nullptr;
 
             // .dlc source
             QnnSystemDlc_Handle_t dlc = nullptr;
@@ -272,6 +285,8 @@ namespace ar
                 auto &core = iface->QNN_INTERFACE_VER_NAME;
                 if (context && core.contextFree)
                     core.contextFree(context, nullptr);
+                if (profileHandle && core.profileFree)
+                    core.profileFree(profileHandle);
                 if (backend && core.backendFree)
                     core.backendFree(backend);
                 if (logHandle && core.logFree)
@@ -280,6 +295,7 @@ namespace ar
             context = nullptr;
             backend = nullptr;
             logHandle = nullptr;
+            profileHandle = nullptr;
 
             if (sysIface)
             {
@@ -336,7 +352,7 @@ namespace ar
 
         QnnModel::~QnnModel() = default;
 
-        bool QnnModel::load(int logLevel)
+        bool QnnModel::load(const LoadOptions &opts)
         {
             if (p_->loaded)
                 return true;
@@ -407,9 +423,9 @@ namespace ar
             auto &sys = p_->sysIface->QNN_SYSTEM_INTERFACE_VER_NAME;
 
             // --- log + backend -----------------------------------------------
-            QnnLog_Level_t level = (QnnLog_Level_t)(logLevel < QNN_LOG_LEVEL_ERROR ? QNN_LOG_LEVEL_ERROR
-                                                    : logLevel > QNN_LOG_LEVEL_DEBUG ? QNN_LOG_LEVEL_DEBUG
-                                                                                     : logLevel);
+            QnnLog_Level_t level = (QnnLog_Level_t)(opts.logLevel < QNN_LOG_LEVEL_ERROR ? QNN_LOG_LEVEL_ERROR
+                                                    : opts.logLevel > QNN_LOG_LEVEL_DEBUG ? QNN_LOG_LEVEL_DEBUG
+                                                                                     : opts.logLevel);
             if (core.logCreate)
                 core.logCreate(qnnLogCallback, level, &p_->logHandle);
 
@@ -418,6 +434,36 @@ namespace ar
                 logMsg("backendCreate failed");
                 return false;
             }
+            // --- create timing profiler (source-specific)
+            if (opts.profile != ProfileLevel::Off)
+            {
+                if (!core.profileCreate)
+                {
+                    logMsg("backend has no profileCreate");
+                    return false;
+                }
+                else if (core.profileCreate(p_->backend, toQnnProfileLevel(opts.profile), &p_->profileHandle) != QNN_SUCCESS)
+                {
+                    logMsg("profileCreate failed");
+                    return false;
+                }
+                // set maxEvents for profile handle
+                if (opts.maxProfileEvents > 0 && core.profileSetConfig){
+                    QnnProfile_Config_t maxEvents = QNN_PROFILE_CONFIG_INIT;
+                    maxEvents.option = QNN_PROFILE_CONFIG_OPTION_MAX_EVENTS;
+                    maxEvents.numMaxEvents = opts.maxProfileEvents;
+                    
+                    //configs must be a null-terminated list
+                    const QnnProfile_Config_t *configs[] = {&maxEvents, nullptr};
+                    if(core.profileSetConfig(p_->profileHandle, configs) != QNN_SUCCESS)
+                    {
+                        logMsg("profileSetConfig(MAX_EVENTS) failed; using the backend default");
+                    }
+
+                }
+                
+            }
+
 
             // --- create the context + obtain graph metadata (source-specific) -
             QnnSystemContext_GraphInfo_t *graphs = nullptr;
@@ -482,7 +528,8 @@ namespace ar
                 if (core.contextCreateFromBinary(p_->backend, nullptr, nullptr,
                                                  p_->binaryBuffer.data(),
                                                  (Qnn_ContextBinarySize_t)p_->binaryBuffer.size(),
-                                                 &p_->context, nullptr) != QNN_SUCCESS)
+                                                 &p_->context, 
+                                                 p_->profileHandle) != QNN_SUCCESS)
                 {
                     logMsg("contextCreateFromBinary failed");
                     return false;
@@ -508,7 +555,7 @@ namespace ar
                     return false;
                 }
                 if (needFinalize &&
-                    core.graphFinalize(p_->graphHandles[g], nullptr, nullptr) != QNN_SUCCESS)
+                    core.graphFinalize(p_->graphHandles[g], p_->profileHandle, nullptr) != QNN_SUCCESS)
                 {
                     logMsg("graphFinalize('%s') failed", name ? name : "");
                     return false;
@@ -676,7 +723,7 @@ namespace ar
             Qnn_ErrorHandle_t err = core.graphExecute(p_->graphHandles[graphIdx],
                                                       inT.data(), (uint32_t)inT.size(),
                                                       outT.data(), (uint32_t)outT.size(),
-                                                      nullptr, nullptr);
+                                                      p_->profileHandle, nullptr);
             if (err != QNN_SUCCESS)
             {
                 logMsg("graphExecute failed (err=%lld)", (long long)err);

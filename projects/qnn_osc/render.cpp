@@ -38,7 +38,8 @@
 std::string backendPath;
 std::string systemLibraryPath;
 std::string modelPath;
-int logLevel = 1; // 1=ERROR .. 5=DEBUG
+// QnnModel::load() options: QNN log level, QNN profiling level, max profile events
+ar::qnn::LoadOptions loadOpts;
 
 std::unique_ptr<ar::qnn::QnnModel> model;
 
@@ -108,6 +109,14 @@ void showHelp()
         << "  --log-level        <1-5>    QNN log level: 1=ERROR, 2=WARN, 3=INFO,\n"
         << "                              4=VERBOSE, 5=DEBUG. Defaults to ERROR.\n"
         << "\n"
+        << "  --qnn-profile-level <off|basic|detailed>\n"
+        << "                              QNN backend profiling level passed to load().\n"
+        << "                              Defaults to off.\n"
+        << "\n"
+        << "  --qnn-max-events   <N>      Maximum QNN profile events kept by the backend.\n"
+        << "                              Defaults to 0 (backend default). Requires\n"
+        << "                              --qnn-profile-level basic or detailed.\n"
+        << "\n"
         << "  --profile          <SEC>    Time load() and every execute() for the first SEC\n"
         << "                              seconds; prints a stats line at exit.\n"
         << "\n"
@@ -137,6 +146,8 @@ void processCommandLine(char **argv)
         OPT_PROFILE,
         OPT_DUMP,
         OPT_TIMES,
+        OPT_QNN_PROFILE_LEVEL,
+        OPT_QNN_MAX_EVENTS,
         OPT_PROJECT_HELP,
     };
 
@@ -152,6 +163,8 @@ void processCommandLine(char **argv)
         {"profile", OPT_PROFILE, OPTPARSE_REQUIRED},
         {"dump", OPT_DUMP, OPTPARSE_REQUIRED},
         {"times", OPT_TIMES, OPTPARSE_REQUIRED},
+        {"qnn-profile-level", OPT_QNN_PROFILE_LEVEL, OPTPARSE_REQUIRED},
+        {"qnn-max-events", OPT_QNN_MAX_EVENTS, OPTPARSE_REQUIRED},
         {"project-help", OPT_PROJECT_HELP, OPTPARSE_NONE},
         {0, 0, OPTPARSE_NONE}};
 
@@ -196,7 +209,7 @@ void processCommandLine(char **argv)
                 fprintf(stderr, "invalid log level '%u' (must be 1=ERROR .. 5=DEBUG)\n", logLevel_i);
                 std::exit(EXIT_FAILURE);
             }
-            logLevel = (int)logLevel_i;
+            loadOpts.logLevel = (int)logLevel_i;
             break;
         }
         case OPT_FREQ: {
@@ -226,6 +239,29 @@ void processCommandLine(char **argv)
         case OPT_TIMES:
             timesPath = opts.optarg;
             break;
+        case OPT_QNN_PROFILE_LEVEL: {
+            const std::string level = opts.optarg;
+            if (level == "off")
+                loadOpts.profile = ar::qnn::ProfileLevel::Off;
+            else if (level == "basic")
+                loadOpts.profile = ar::qnn::ProfileLevel::Basic;
+            else if (level == "detailed")
+                loadOpts.profile = ar::qnn::ProfileLevel::Detailed;
+            else {
+                fprintf(stderr, "invalid QNN profile level '%s' (must be off, basic or detailed)\n", opts.optarg);
+                std::exit(EXIT_FAILURE);
+            }
+            break;
+        }
+        case OPT_QNN_MAX_EVENTS: {
+            unsigned int maxEvents;
+            if (sscanf(opts.optarg, "%u", &maxEvents) != 1) {
+                fprintf(stderr, "failed parsing max profile events '%s'\n", opts.optarg);
+                std::exit(EXIT_FAILURE);
+            }
+            loadOpts.maxProfileEvents = maxEvents;
+            break;
+        }
         case OPT_PROJECT_HELP:
             showHelp();
             std::exit(EXIT_SUCCESS);
@@ -252,10 +288,16 @@ int setup(struct audio_ctx *ctx, void *user_data)
         std::cerr << "qnn_osc: --dump and --times require --profile\n";
         return EXIT_FAILURE;
     }
+    if (loadOpts.maxProfileEvents > 0 && loadOpts.profile == ar::qnn::ProfileLevel::Off) {
+        std::cerr << "qnn_osc: --qnn-max-events requires --qnn-profile-level basic or detailed\n";
+        return EXIT_FAILURE;
+    }
+
+    
 
     model.reset(new ar::qnn::QnnModel(backendPath, modelPath, systemLibraryPath));
     const uint64_t loadStart = nowNs();
-    if (!model->load(logLevel)) {
+    if (!model->load(loadOpts)) {
         std::cerr << "qnn_osc: failed to load model\n";
         return EXIT_FAILURE;
     }

@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+
 namespace ar
 {
     namespace qnn
@@ -32,6 +33,20 @@ namespace ar
             std::string name;
             std::vector<uint32_t> dims; // size of each dimension, outermost first
             size_t numElements = 0;     // product of dims
+        };
+
+        // for timing profiling
+        enum class ProfileLevel { Off, Basic, Detailed };
+
+        // TODO: HTP power settings
+        // logLevel is the QNN log level: 1=ERROR, 2=WARN, 3=INFO, 4=VERBOSE,
+        // 5=DEBUG.
+        // ProfileLevel is a QNN timing profile level, off, basic, and detailed
+        // maxProfileEvents is how many profile events should be recorded
+        struct LoadOptions {
+            int logLevel = 1;
+            ProfileLevel profile = ProfileLevel::Off;
+            uint32_t maxProfileEvents = 0; // 0 = backend default
         };
 
         // Loads a model and runs its graphs. One instance owns one backend +
@@ -45,17 +60,18 @@ namespace ar
             // systemLibPath:  the QNN System library (libQnnSystem.so).
             QnnModel(std::string backendLibPath,
                      std::string modelPath,
-                     std::string systemLibPath);
+                     std::string systemLibPath
+                    );
             ~QnnModel();
 
             QnnModel(const QnnModel &) = delete;
             QnnModel &operator=(const QnnModel &) = delete;
 
             // Load both libraries and the model, prepare graphs and I/O tensors.
-            // logLevel is the QNN log level: 1=ERROR, 2=WARN, 3=INFO, 4=VERBOSE,
-            // 5=DEBUG. Returns false on any failure (details are logged). Call once
+            // takes input describing logLevel, ProfileLevel, and maxProfileEvents
+            // Returns false on any failure (details are logged). Call once
             // before execute().
-            bool load(int logLevel = 1);
+            bool load(const LoadOptions &opts = {});
 
             uint32_t numGraphs() const;
 
