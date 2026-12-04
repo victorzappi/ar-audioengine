@@ -128,8 +128,24 @@ static void apply_ctl(const char *name, const char *value)
             // fprintf(stderr, "mixer: failed to set enum '%s' to '%s'\n", name, value);
         }
     } else {
-        // INT, BOOL
-        mixer_ctl_set_value(ctl, 0, atoi(value));
+        // INT, BOOL: one value per channel, as in the mixer paths files that
+        // ship with the boards. A single number goes to every channel ("192"),
+        // a list sets the channels in order ("192 160"), and a list shorter
+        // than the channel count repeats its last number
+        unsigned int num_values = mixer_ctl_get_num_values(ctl);
+        const char *p = value;
+        int v = 0;
+        for (unsigned int i = 0; i < num_values; i++) {
+            char *end;
+            long parsed = strtol(p, &end, 10);
+            if (end != p) {
+                v = (int)parsed;
+                p = end;
+            } else if (i == 0) {
+                return; // no number at all: leave the control alone
+            }
+            mixer_ctl_set_value(ctl, i, v);
+        }
     }
 }
 
