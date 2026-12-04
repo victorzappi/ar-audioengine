@@ -42,11 +42,9 @@ namespace ar
         // logLevel is the QNN log level: 1=ERROR, 2=WARN, 3=INFO, 4=VERBOSE,
         // 5=DEBUG.
         // ProfileLevel is a QNN timing profile level, off, basic, and detailed
-        // maxProfileEvents is how many profile events should be recorded
         struct LoadOptions {
             int logLevel = 1;
             ProfileLevel profile = ProfileLevel::Off;
-            uint32_t maxProfileEvents = 0; // 0 = backend default
         };
 
         // Loads a model and runs its graphs. One instance owns one backend +
@@ -68,7 +66,7 @@ namespace ar
             QnnModel &operator=(const QnnModel &) = delete;
 
             // Load both libraries and the model, prepare graphs and I/O tensors.
-            // takes input describing logLevel, ProfileLevel, and maxProfileEvents
+            // takes input describing logLevel and ProfileLevel
             // Returns false on any failure (details are logged). Call once
             // before execute().
             bool load(const LoadOptions &opts = {});
@@ -87,7 +85,7 @@ namespace ar
             // (outputs must be float32 in the model). Returns false on failure.
             bool execute(uint32_t graphIdx,
                          const float *const *inputBuffers,
-                         float *const *outputBuffers);
+                         float *const *outputBuffers, bool printEvents = false);
 
         private:
             struct Impl;

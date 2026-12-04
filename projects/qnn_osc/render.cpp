@@ -74,6 +74,7 @@ std::vector<uint64_t> g_execNs;        // execute() duration per period
 std::vector<uint64_t> g_periodStartNs; // render() entry time per period
 std::vector<float> g_dump;             // model output, period after period
 double g_loadMs = 0;
+unsigned int g_nExec = 0;
 
 static uint64_t nowNs()
 {
@@ -113,10 +114,6 @@ void showHelp()
         << "                              QNN backend profiling level passed to load().\n"
         << "                              Defaults to off.\n"
         << "\n"
-        << "  --qnn-max-events   <N>      Maximum QNN profile events kept by the backend.\n"
-        << "                              Defaults to 0 (backend default). Requires\n"
-        << "                              --qnn-profile-level basic or detailed.\n"
-        << "\n"
         << "  --profile          <SEC>    Time load() and every execute() for the first SEC\n"
         << "                              seconds; prints a stats line at exit.\n"
         << "\n"
@@ -147,7 +144,6 @@ void processCommandLine(char **argv)
         OPT_DUMP,
         OPT_TIMES,
         OPT_QNN_PROFILE_LEVEL,
-        OPT_QNN_MAX_EVENTS,
         OPT_PROJECT_HELP,
     };
 
@@ -164,7 +160,6 @@ void processCommandLine(char **argv)
         {"dump", OPT_DUMP, OPTPARSE_REQUIRED},
         {"times", OPT_TIMES, OPTPARSE_REQUIRED},
         {"qnn-profile-level", OPT_QNN_PROFILE_LEVEL, OPTPARSE_REQUIRED},
-        {"qnn-max-events", OPT_QNN_MAX_EVENTS, OPTPARSE_REQUIRED},
         {"project-help", OPT_PROJECT_HELP, OPTPARSE_NONE},
         {0, 0, OPTPARSE_NONE}};
 
@@ -253,15 +248,6 @@ void processCommandLine(char **argv)
             }
             break;
         }
-        case OPT_QNN_MAX_EVENTS: {
-            unsigned int maxEvents;
-            if (sscanf(opts.optarg, "%u", &maxEvents) != 1) {
-                fprintf(stderr, "failed parsing max profile events '%s'\n", opts.optarg);
-                std::exit(EXIT_FAILURE);
-            }
-            loadOpts.maxProfileEvents = maxEvents;
-            break;
-        }
         case OPT_PROJECT_HELP:
             showHelp();
             std::exit(EXIT_SUCCESS);
@@ -286,10 +272,6 @@ int setup(struct audio_ctx *ctx, void *user_data)
     }
     if ((!dumpPath.empty() || !timesPath.empty()) && profileSeconds <= 0) {
         std::cerr << "qnn_osc: --dump and --times require --profile\n";
-        return EXIT_FAILURE;
-    }
-    if (loadOpts.maxProfileEvents > 0 && loadOpts.profile == ar::qnn::ProfileLevel::Off) {
-        std::cerr << "qnn_osc: --qnn-max-events requires --qnn-profile-level basic or detailed\n";
         return EXIT_FAILURE;
     }
 
@@ -360,11 +342,13 @@ int setup(struct audio_ctx *ctx, void *user_data)
     }
     const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers);
 
+    if (!ok) { return EXIT_FAILURE; }
     return EXIT_SUCCESS;
 }
 
 void render(struct audio_ctx *ctx, void *user_data)
 {
+    
     const bool recording = g_periodIdx < g_maxPeriods;
     if (recording)
         g_periodStartNs[g_periodIdx] = nowNs();
@@ -381,7 +365,8 @@ void render(struct audio_ctx *ctx, void *user_data)
 
     // 2. run the model
     const uint64_t execStart = recording ? nowNs() : 0;
-    const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers);
+    const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers, (g_nExec % 20 == 0 ));
+    g_nExec++;
     if (recording) {
         g_execNs[g_periodIdx] = nowNs() - execStart;
         if (!g_dump.empty())
@@ -467,6 +452,7 @@ static void printProfile(struct audio_ctx *ctx)
 
 void cleanup(struct audio_ctx *ctx, void *user_data)
 {
+
     if (g_maxPeriods > 0)
         printProfile(ctx);
 

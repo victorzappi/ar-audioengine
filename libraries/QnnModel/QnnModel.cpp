@@ -447,21 +447,6 @@ namespace ar
                     logMsg("profileCreate failed");
                     return false;
                 }
-                // set maxEvents for profile handle
-                if (opts.maxProfileEvents > 0 && core.profileSetConfig){
-                    QnnProfile_Config_t maxEvents = QNN_PROFILE_CONFIG_INIT;
-                    maxEvents.option = QNN_PROFILE_CONFIG_OPTION_MAX_EVENTS;
-                    maxEvents.numMaxEvents = opts.maxProfileEvents;
-                    
-                    //configs must be a null-terminated list
-                    const QnnProfile_Config_t *configs[] = {&maxEvents, nullptr};
-                    if(core.profileSetConfig(p_->profileHandle, configs) != QNN_SUCCESS)
-                    {
-                        logMsg("profileSetConfig(MAX_EVENTS) failed; using the backend default");
-                    }
-
-                }
-                
             }
 
 
@@ -675,7 +660,7 @@ namespace ar
 
         bool QnnModel::execute(uint32_t graphIdx,
                                const float *const *inputBuffers,
-                               float *const *outputBuffers)
+                               float *const *outputBuffers, bool printEvents)
         {
             if (!p_->loaded || graphIdx >= p_->numGraphs)
                 return false;
@@ -726,6 +711,23 @@ namespace ar
                                                       inT.data(), (uint32_t)inT.size(),
                                                       outT.data(), (uint32_t)outT.size(),
                                                       p_->profileHandle, nullptr);
+            
+            // testing event execution
+            if (printEvents && p_->profileHandle && core.profileGetEvents) {
+                const QnnProfile_EventId_t *events = nullptr;
+                uint32_t numEvents = 0;
+                if (core.profileGetEvents(p_->profileHandle, &events, &numEvents) == QNN_SUCCESS) {
+                    logMsg("have %d events", numEvents);
+                    for (uint32_t i = 0; i < numEvents; ++i) {
+                        QnnProfile_EventData_t d = QNN_PROFILE_EVENT_DATA_INIT;
+                        if (core.profileGetEventData(events[i], &d) == QNN_SUCCESS)
+                            logMsg("  [%u] type=%u unit=%u value=%llu id=%s", i, d.type, d.unit,
+                                   (unsigned long long)d.value, d.identifier ? d.identifier : "");
+                    }
+                }
+            }
+                
+
             if (err != QNN_SUCCESS)
             {
                 logMsg("graphExecute failed (err=%lld)", (long long)err);

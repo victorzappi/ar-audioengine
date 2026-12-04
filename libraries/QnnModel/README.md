@@ -117,7 +117,7 @@ running:
 adb push projects/qnn_osc/htp_env.sh /root/dev/   # once, from the host
 adb shell
 cd /root/dev
-source htp_env.sh                                 # or: . htp_env.sh
+source ./htp_env.sh                               # or: . ./htp_env.sh
 ```
 
 `QnnModel` opens the backend and system libraries by the full paths you pass, but
