@@ -47,6 +47,48 @@ namespace ar
             ProfileLevel profile = ProfileLevel::Off;
         };
 
+        // Bits of CallProfile::present: which QNN profile values were reported by the
+        // backend on the last execute(). A field whose bit is clear was not reported
+        // (its value is 0 but means "missing", not "zero time"). Our own bit numbers,
+        // independent of QNN's event type ids.
+        enum ProfileField : uint32_t {
+            // basic level (HTP reports all six; CPU and GPU report only PF_QnnExecute)
+            PF_QnnExecute    = 1u << 0,  // 400
+            PF_HostRpc       = 1u << 1,  // 3001
+            PF_HtpRpc        = 1u << 2,  // 3002
+            PF_Accel         = 1u << 3,  // 3004
+            PF_AccelExclWait = 1u << 4,  // 3012
+            PF_HvxThreads    = 1u << 5,  // 8001
+            // detailed level (HTP)
+            PF_AccelCycles   = 1u << 6,  // 3003
+            PF_MiscAccel     = 1u << 7,  // 3005
+            PF_VtcmAcquire   = 1u << 8,  // 3010
+            PF_PowerUp       = 1u << 9,  // 3011
+            PF_YieldCount    = 1u << 10, // 3009
+        };
+
+        struct CallProfile {
+            uint64_t quantizeNs = 0;      // time in QnnModel spent on quantization 
+            uint64_t graphExecuteNs = 0;  // time spent in graphExecute, in QnnModel->execute()
+            uint32_t present = 0;         // ProfileField bits: which fields below were reported this call
+
+            // QNN basic-level events (us; 0 if not reported)
+            uint32_t qnnExecuteUs = 0;    // 400
+            uint32_t hostRpcUs = 0;       // 3001
+            uint32_t htpRpcUs = 0;        // 3002
+            uint32_t accelUs = 0;         // 3004
+            uint32_t accelExclWaitUs = 0; // 3012
+            uint32_t hvxThreads = 0;      // 8001
+
+            //detailed only
+            uint64_t accelCycles = 0;      // 3003
+            uint32_t miscAccelUs = 0;      // 3005
+            uint32_t vtcmAcquireUs = 0;    // 3010
+            uint32_t powerUpUs = 0;        // 3011
+            uint32_t yieldCount = 0;       // 3009
+        };
+
+
         // Loads a model and runs its graphs. One instance owns one backend +
         // context; not copyable. All heavy resources are released in the destructor.
         class QnnModel
@@ -87,6 +129,8 @@ namespace ar
                          const float *const *inputBuffers,
                          float *const *outputBuffers, bool printEvents = false);
 
+            // profiling struct for dumping
+            const CallProfile &lastProfile() const;
         private:
             struct Impl;
             std::unique_ptr<Impl> p_;

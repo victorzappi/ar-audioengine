@@ -22,15 +22,19 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <ctime>
 
 #include "QnnInterface.h"
 #include "QnnTypes.h"
 #include "QnnLog.h"
+#include "QnnProfile.h"
 #include "System/QnnSystemInterface.h"
 #include "System/QnnSystemContext.h"
 #include "System/QnnSystemDlc.h"
 #include "System/QnnSystemProfile.h"
 #include "HTP/QnnHtpProfile.h"
+
+// TODO: include RPC power settings, HTP power settings
 
 namespace ar
 {
@@ -223,6 +227,15 @@ namespace ar
                 return rd == (size_t)n;
             }
 
+            // Monotonic wall clock in nanoseconds (CLOCK_MONOTONIC: not affected by
+            // system time changes; clock_gettime is a vDSO call).
+            inline uint64_t nowNs()
+            {
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+            }
+
             // convert ProfileLevel type to QnnProfile_Level_t. Needed to keep header free of Qnn code
             QnnProfile_Level_t toQnnProfileLevel(ProfileLevel p) {
                 switch (p)
@@ -272,6 +285,7 @@ namespace ar
             std::vector<std::vector<InputConvert>> inConvert; // quantized input info
             std::vector<std::vector<Qnn_Tensor_t>> outTensors;
 
+            CallProfile lastProfile;
             bool loaded = false;
 
             ~Impl() { teardown(); }
@@ -672,6 +686,13 @@ namespace ar
             auto &convert = p_->inConvert[graphIdx];
             auto &outI = p_->outInfos[graphIdx];
 
+            // per-call timings, see CallProfile in QnnModel.h. Reset first so a failed
+            // call never leaves the previous call's values.
+            CallProfile &cp = p_->lastProfile;
+            cp = CallProfile{};
+
+            // input preparation: quantization into staging (or zero-copy pointer setup)
+            const uint64_t prepStart = nowNs();
             for (size_t i = 0; i < inT.size(); ++i)
             {
                 InputConvert &c = convert[i];
@@ -701,32 +722,87 @@ namespace ar
                 
 
             }
+            cp.quantizeNs = nowNs() - prepStart;
             
-            // TODO: profile on execute
             for (size_t i = 0; i < outT.size(); ++i)
                 tensorSetRawBuffer(outT[i], outputBuffers[i],
                                    (uint32_t)(outI[i].numElements * sizeof(float)));
 
+            const uint64_t execStart = nowNs();
             Qnn_ErrorHandle_t err = core.graphExecute(p_->graphHandles[graphIdx],
                                                       inT.data(), (uint32_t)inT.size(),
                                                       outT.data(), (uint32_t)outT.size(),
                                                       p_->profileHandle, nullptr);
+            cp.graphExecuteNs = nowNs() - execStart;
             
-            // testing event execution
-            if (printEvents && p_->profileHandle && core.profileGetEvents) {
+            // QNN profile events of this call (each graphExecute replaces the previous
+            // call's events, so they must be read now). HTP and GPU support the plain
+            // getEventData; the CPU backend only the extended form, so try plain first and
+            // fall back. Events are matched on type; unknown types are ignored.
+            if (err == QNN_SUCCESS && p_->profileHandle && core.profileGetEvents)
+            {
                 const QnnProfile_EventId_t *events = nullptr;
                 uint32_t numEvents = 0;
-                if (core.profileGetEvents(p_->profileHandle, &events, &numEvents) == QNN_SUCCESS) {
-                    logMsg("have %d events", numEvents);
-                    for (uint32_t i = 0; i < numEvents; ++i) {
+                if (core.profileGetEvents(p_->profileHandle, &events, &numEvents) == QNN_SUCCESS)
+                {
+                    for (uint32_t i = 0; i < numEvents; ++i)
+                    {
+                        QnnProfile_EventType_t type = 0;
+                        uint64_t value = 0;
                         QnnProfile_EventData_t d = QNN_PROFILE_EVENT_DATA_INIT;
-                        if (core.profileGetEventData(events[i], &d) == QNN_SUCCESS)
-                            logMsg("  [%u] type=%u unit=%u value=%llu id=%s", i, d.type, d.unit,
-                                   (unsigned long long)d.value, d.identifier ? d.identifier : "");
+                        if (core.profileGetEventData &&
+                            core.profileGetEventData(events[i], &d) == QNN_SUCCESS)
+                        {
+                            type = d.type;
+                            value = d.value;
+                        }
+                        else if (core.profileGetExtendedEventData)
+                        {
+                            QnnProfile_ExtendedEventData_t x = QNN_PROFILE_EXTENDED_EVENT_DATA_INIT;
+                            if (core.profileGetExtendedEventData(events[i], &x) != QNN_SUCCESS ||
+                                x.version != QNN_PROFILE_DATA_VERSION_1 ||
+                                x.v1.value.dataType != QNN_DATATYPE_UINT_64)
+                                continue;
+                            type = x.v1.type;
+                            value = x.v1.value.uint64Value;
+                        }
+                        else
+                            continue;
+
+                        // TODO: remove when dumping is complete
+                        if (printEvents)
+                            logMsg("  event type=%u value=%llu", type, (unsigned long long)value);
+
+                        switch (type)
+                        {
+                        case QNN_PROFILE_EVENTTYPE_EXECUTE:
+                            cp.qnnExecuteUs = (uint32_t)value; cp.present |= PF_QnnExecute; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_HOST_RPC_TIME_MICROSEC:
+                            cp.hostRpcUs = (uint32_t)value; cp.present |= PF_HostRpc; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_HTP_RPC_TIME_MICROSEC:
+                            cp.htpRpcUs = (uint32_t)value; cp.present |= PF_HtpRpc; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_ACCEL_TIME_MICROSEC:
+                            cp.accelUs = (uint32_t)value; cp.present |= PF_Accel; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_ACCEL_EXCL_WAIT_TIME_MICROSEC:
+                            cp.accelExclWaitUs = (uint32_t)value; cp.present |= PF_AccelExclWait; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_NUMBER_OF_HVX_THREADS:
+                            cp.hvxThreads = (uint32_t)value; cp.present |= PF_HvxThreads; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_ACCEL_TIME_CYCLE:
+                            cp.accelCycles = value; cp.present |= PF_AccelCycles; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_MISC_ACCEL_TIME_MICROSEC:
+                            cp.miscAccelUs = (uint32_t)value; cp.present |= PF_MiscAccel; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_VTCM_ACQUIRE_TIME:
+                            cp.vtcmAcquireUs = (uint32_t)value; cp.present |= PF_VtcmAcquire; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_RESOURCE_POWER_UP_TIME:
+                            cp.powerUpUs = (uint32_t)value; cp.present |= PF_PowerUp; break;
+                        case QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_YIELD_COUNT:
+                            cp.yieldCount = (uint32_t)value; cp.present |= PF_YieldCount; break;
+                        default:
+                            break; // other events (and node sub-events, not read here yet)
+                        }
                     }
                 }
             }
-                
 
             if (err != QNN_SUCCESS)
             {
@@ -736,5 +812,6 @@ namespace ar
             return true;
         }
 
+        const CallProfile &QnnModel::lastProfile() const { return p_->lastProfile; }
     } // namespace qnn
 } // namespace ar
