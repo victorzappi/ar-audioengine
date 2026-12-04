@@ -716,6 +716,8 @@ namespace ar
                 
 
             }
+            
+            // TODO: profile on execute
             for (size_t i = 0; i < outT.size(); ++i)
                 tensorSetRawBuffer(outT[i], outputBuffers[i],
                                    (uint32_t)(outI[i].numElements * sizeof(float)));
