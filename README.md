@@ -348,6 +348,32 @@ Besides the custom firmware with the CPU-buffer change, this needs:
 - **`-g`**, the `performance` governor. The out-of-band audio thread may not count as load
   for the default `schedutil` governor, which can then leave its CPU at a low clock.
 
+**Buffer layout.** The engine takes the layout from what the firmware reports, so the same
+code runs on Codec DMA (RB3 Gen 2) and I2S (RUBIK Pi 3) endpoints. The DMAs move 32-bit
+words, and a frame must be a whole number of them:
+
+| Endpoint, format | In the buffer |
+|---|---|
+| Codec DMA, 16-bit | one sample per word, in the upper 16 bits (Qualcomm keeps 16-bit packing off) |
+| I2S, 16-bit stereo | two samples per word, left in the lower half: one word per frame |
+| I2S, 16-bit mono | carried as 2 channels (the I2S driver always opens an even number); the second half is skipped on capture and written as 0 |
+| 24- and 32-bit, both | one sample per word, at the top (MSB-aligned) or at the bottom, as the firmware reports |
+
+A layout where frames share a word (16-bit mono packed) is refused. The firmware's report
+needs its `bit_width` and `data_align` fields (ADSP patch `cpu-buffer-layout.patch`).
+
+**RUBIK Pi 3.** The I2S endpoint needs the I2S port of the firmware changes (ADSP patch
+`i2s-port.patch`), and `ar_lpass_map` needs a third window over the I2S rings, which are in
+LPASS memory at `0x03A1xxxx`:
+```
+options ar_lpass_map mem_base=0x03260000,0x0336c000,0x03a10000 mem_size=0xc000,0x3000,0x1000
+```
+Run it with the board's backend and mixer paths: `-s 0 -e 0 -E 1 -o headphones -O headset-mic
+-z HEADPHONES -Z HEADPHONE_MIC -Y 0`. On 2026-12-05 (QLI 2.1 Xenomai image for the Rubik,
+`--evl -m 7 -g`): 4-frame blocks for 7.9 s and 2-frame blocks for 9.9 s, 0 late and 0
+skipped periods, playback enabled 55 us after capture (aligned start), watermark 1 word.
+`fs_sync_va` is an RB3 item (its WSA and VA macros); the Rubik image's kernel has the glink fix.
+
 At exit the engine reports any late or skipped playback periods. On the RB3 Gen 2 (QLI
 2.1 Xenomai image, stock ACDB and AGM PCM plugin), `-m 7 -g`, 10 s per run:
 
