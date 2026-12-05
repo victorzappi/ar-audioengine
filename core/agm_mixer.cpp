@@ -56,12 +56,12 @@
 #define PARAM_ID_HW_EP_FRAME_SIZE_FACTOR            0x08001018
 #define PARAM_ID_HW_EP_FRAME_DURATION               0x08001B2F
 #define PARAM_ID_HW_EP_MF_CFG                       0x08001017
-// custom Codec DMA build only (non-Qualcomm IDs)
+// custom ADSP firmware only (non-Qualcomm IDs)
 #define PARAM_ID_CODEC_DMA_SYNC_START               0x18000101
 #define PARAM_ID_CODEC_DMA_START_STATUS             0x18000102
 #define PARAM_ID_CODEC_DMA_CPU_BUFFER               0x18000104
 
-/* Payload of PARAM_ID_CODEC_DMA_SYNC_START (custom Codec DMA build). align and
+/* Payload of PARAM_ID_CODEC_DMA_SYNC_START (custom ADSP firmware). align and
    sink_delay_us need the sync-align change; without them the payload is 8 bytes. */
 struct param_id_codec_dma_sync_start_t {
     uint32_t group_id;
@@ -70,7 +70,7 @@ struct param_id_codec_dma_sync_start_t {
     uint32_t sink_delay_us;  // with HW_EP_SYNC_ALIGN_SOURCE
 };
 
-/* Payload of PARAM_ID_CODEC_DMA_START_STATUS (custom Codec DMA build, read only). */
+/* Payload of PARAM_ID_CODEC_DMA_START_STATUS (custom ADSP firmware, read only). */
 struct param_id_codec_dma_start_status_t {
     uint32_t sync_group_id;
     uint32_t intf_enable_ts_lsw;
@@ -83,8 +83,8 @@ struct param_id_codec_dma_start_status_t {
     uint32_t bus_err_cnt;
 };
 
-/* Payload of PARAM_ID_CODEC_DMA_CPU_BUFFER (custom Codec DMA build). Set sends enable and
-   watermark; get fills all the fields. */
+/* Payload of PARAM_ID_CODEC_DMA_CPU_BUFFER (custom firmware, Codec DMA and I2S endpoints).
+   Set sends enable and watermark; get fills all the fields. */
 struct param_id_codec_dma_cpu_buffer_t {
     uint32_t enable;
     uint32_t watermark;
@@ -98,6 +98,8 @@ struct param_id_codec_dma_cpu_buffer_t {
     uint32_t regs_addr;
     uint32_t dma_type;
     uint32_t dma_idx;
+    uint32_t bit_width;
+    uint32_t data_align;
 };
 
 //-------------------------------
@@ -1260,7 +1262,7 @@ int configure_agm_mfc(char *frontend_name, unsigned int rate, unsigned int chann
 
 // sends PARAM_ID_HW_EP_FRAME_DURATION (operating block in us) to the hardware endpoint
 // miid. allow_norm lets the firmware round the duration to whole samples. needs the
-// custom Codec DMA build
+// custom ADSP firmware
 static int send_agm_hw_ep_frame_duration(char *frontend_name, uint32_t miid, uint32_t duration_us,
                                          bool allow_norm)
 {
@@ -1385,7 +1387,7 @@ int configure_agm_dma_sink(char *frontend_name, unsigned int frame_size_fcr, uin
 // sets the block of the playback (module tagged DEVICE_HW_ENDPOINT_RX) or capture
 // (DEVICE_HW_ENDPOINT_TX) hardware endpoint to period_frames. a block of whole ms goes as
 // PARAM_ID_HW_EP_FRAME_SIZE_FACTOR, which any Codec DMA firmware takes; any other block as
-// PARAM_ID_HW_EP_FRAME_DURATION (us), which needs the custom Codec DMA build. < 0 on error
+// PARAM_ID_HW_EP_FRAME_DURATION (us), which needs the custom ADSP firmware. < 0 on error
 int configure_agm_hw_ep_block(char *frontend_name, char *backend_name, unsigned int period_frames,
                               unsigned int rate, bool capture)
 {
@@ -1419,7 +1421,7 @@ int configure_agm_hw_ep_block(char *frontend_name, char *backend_name, unsigned 
     ret = send_agm_hw_ep_frame_duration(frontend_name, miid, duration_us, !exact);
     if (ret != 0)
         fprintf(stderr, "hardware endpoint block: a %u-frame block (%u us) was refused (%d); blocks "
-                        "that are not whole ms need the custom Codec DMA firmware\n",
+                        "that are not whole ms need the custom ADSP firmware\n",
                 period_frames, duration_us, ret);
     else if (g_verbose)
         printf("hardware endpoint block: %u frames = %u us%s (frame duration)\n",
@@ -1567,7 +1569,7 @@ int set_agm_hw_ep_cpu_buffer(char *frontend_name, char *backend_name, bool captu
 
     if (ret != 0)
         fprintf(stderr, "CPU buffer: %s (module 0x%X) refused CPU-buffer mode (%d); needs the "
-                        "custom Codec DMA firmware\n", get_tag_name(tag), miid, ret);
+                        "custom ADSP firmware\n", get_tag_name(tag), miid, ret);
     else if (g_verbose)
         printf("CPU buffer: %s (module 0x%X) %s\n", get_tag_name(tag), miid, enable ? "on" : "off");
     return ret;
@@ -1622,6 +1624,8 @@ int get_agm_hw_ep_cpu_buffer(char *frontend_name, char *backend_name, bool captu
     info->dma_type = st->dma_type;
     info->dma_idx = st->dma_idx;
     info->watermark = st->watermark;
+    info->bit_width = st->bit_width;
+    info->data_align = st->data_align;
 
     free(payload);
     return 0;

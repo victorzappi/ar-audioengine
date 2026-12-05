@@ -458,7 +458,7 @@ static void print_hw_ep_start_status(const char *name, const struct hw_ep_start_
     printf(", FIFO errors %u, bus errors %u\n", st->fifo_err_cnt, st->bus_err_cnt);
 }
 
-// prints the last start of the Codec DMA endpoints (custom Codec DMA build), and how far
+// prints the last start of the hardware endpoints (custom ADSP firmware), and how far
 // apart the two interfaces started
 static void report_hw_ep_start_status(struct settings *settings)
 {
@@ -680,8 +680,8 @@ int audio_loop(struct settings *settings, struct pcm_ctx ctx[])
     cleanup(&actx, settings->user_argv);
     // don't call pcm_drain(), it will seg-fault!
 
-    // AE_START_STATUS=1 (environment): how the Codec DMA interfaces started (custom Codec
-    // DMA build), read while the streams still run
+    // AE_START_STATUS=1 (environment): how the hardware interfaces started (custom ADSP
+    // firmware), read while the streams still run
     const char *status_env = getenv("AE_START_STATUS");
     if (status_env && atoi(status_env) != 0)
         report_hw_ep_start_status(settings);

@@ -102,20 +102,28 @@ int set_agm_hw_ep_cpu_buffer(char *frontend_name, char *backend_name, bool captu
                              uint32_t watermark);
 
 // where a running endpoint's DMA buffer and DMA channel registers are (physical addresses
-// in LPASS), as the custom Codec DMA build reports them in CPU-buffer mode
+// in LPASS) and how the buffer is laid out, as the custom firmware's Codec DMA and I2S
+// endpoints report them in CPU-buffer mode
 struct hw_ep_cpu_buffer {
     bool active;                // the endpoint runs in CPU-buffer mode; the rest is valid only then
     uint32_t buffer_addr;       // DMA buffer
     uint32_t buffer_size;       // bytes, num_periods * period_size
     uint32_t num_periods;       // 2: a double buffer
     uint32_t period_size;       // bytes per period (one DSP block)
-    uint32_t bytes_per_sample;  // interleaved samples, 4: one 32-bit word, MSB-aligned
-    uint32_t num_channels;
+    uint32_t bytes_per_sample;  // interleaved samples; the DMA moves 32-bit words: 2: two 16-bit
+                                // samples share a word (first one in the lower half), 4: one per word
+    uint32_t num_channels;      // channels in the DMA buffer; can be more than the stream's
+                                // (the I2S DMA carries an even number, mono as 2)
     uint32_t regs_addr;         // DMA channel registers; CURR_ADDR at +0x0C
     uint32_t dma_type;
     uint32_t dma_idx;
     uint32_t watermark;         // DMA FIFO watermark, 32-bit words
+    uint32_t bit_width;         // bits of one sample: 16, 24 or 32
+    uint32_t data_align;        // HW_EP_CPU_BUFFER_ALIGN_*: where a sample shorter than its
+                                // bytes sits in them
 };
+#define HW_EP_CPU_BUFFER_ALIGN_MSB 0   // in the upper bits, the lower bits 0
+#define HW_EP_CPU_BUFFER_ALIGN_LSB 1   // in the lower bits
 int get_agm_hw_ep_cpu_buffer(char *frontend_name, char *backend_name, bool capture,
                              struct hw_ep_cpu_buffer *info);
 
