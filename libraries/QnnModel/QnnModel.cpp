@@ -23,7 +23,7 @@
 #include <cstring>
 #include <cmath>
 #include <ctime>
-
+#include "MonotonicClock.h"
 #include "QnnInterface.h"
 #include "QnnTypes.h"
 #include "QnnLog.h"
@@ -226,15 +226,6 @@ namespace ar
                 size_t rd = fread(out.data(), 1, (size_t)n, f);
                 fclose(f);
                 return rd == (size_t)n;
-            }
-
-            // Monotonic wall clock in nanoseconds (CLOCK_MONOTONIC: not affected by
-            // system time changes; clock_gettime is a vDSO call).
-            inline uint64_t nowNs()
-            {
-                struct timespec ts;
-                clock_gettime(CLOCK_MONOTONIC, &ts);
-                return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
             }
 
             // convert ProfileLevel type to QnnProfile_Level_t. Needed to keep header free of Qnn code

@@ -35,7 +35,6 @@ namespace ar
             size_t numElements = 0;     // product of dims
         };
 
-        // for timing profiling
         enum class ProfileLevel { Off, Basic, Detailed };
 
         // TODO: HTP power settings
