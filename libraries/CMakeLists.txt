@@ -31,4 +31,7 @@ if(ADD_QNN)
     
     # add profiler as well
     add_library(QnnProfiler STATIC QnnProfiler/QnnProfiler.cpp)
+    target_include_directories(QnnProfiler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/QnnProfiler)
+    target_link_libraries(QnnProfiler PUBLIC QnnModel)
+    target_link_libraries(libraries INTERFACE QnnProfiler)
 endif()

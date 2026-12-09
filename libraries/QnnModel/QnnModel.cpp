@@ -285,8 +285,6 @@ namespace ar
             std::vector<std::vector<InputConvert>> inConvert; // quantized input info
             std::vector<std::vector<Qnn_Tensor_t>> outTensors;
 
-            //if extended events should be used for profiling
-            bool useExtendedEvents = false;
             CallProfile lastProfile;
             bool loaded = false;
 
@@ -466,9 +464,6 @@ namespace ar
                 }
             }
 
-            // if profiling should use extended events
-            p_->useExtendedEvents = core.propertyHasCapability && 
-                core.propertyHasCapability(QNN_PROPERTY_PROFILE_SUPPORTS_EXTENDED_EVENT) == QNN_PROPERTY_SUPPORTED;
 
 
             // --- create the context + obtain graph metadata (source-specific) -
@@ -743,10 +738,10 @@ namespace ar
             cp.graphExecuteNs = nowNs() - execStart;
             
             // QNN profile events of this call (each graphExecute replaces the previous
-            // call's events, so they must be read now). Read with the call chosen once in
-            // load() (useExtendedEvents: the CPU backend only supports the extended form,
-            // the GPU only the plain one). Events are matched on type; unknown types and
-            // events that can't be read are skipped.
+            // call's events, so they must be read now). Read with the plain getEventData,
+            // which the HTP and GPU backends support (the CPU backend only supports the
+            // extended form and isn't profiled). Events are matched on type; unknown types
+            // and events that can't be read are skipped.
             
 
             if (err == QNN_SUCCESS && p_->profileHandle && core.profileGetEvents)
@@ -759,34 +754,30 @@ namespace ar
                     {
                         QnnProfile_EventType_t type = 0;
                         uint64_t value = 0;
-                        if (p_->useExtendedEvents)
-                        {
-                            QnnProfile_ExtendedEventData_t x = QNN_PROFILE_EXTENDED_EVENT_DATA_INIT;
-                            if (!core.profileGetExtendedEventData ||
-                                core.profileGetExtendedEventData(events[i], &x) != QNN_SUCCESS ||
-                                x.version != QNN_PROFILE_DATA_VERSION_1 ||
-                                x.v1.value.dataType != QNN_DATATYPE_UINT_64)
-                                continue;
-                            type = x.v1.type;
-                            value = x.v1.value.uint64Value;
+                        QnnProfile_EventData_t d = QNN_PROFILE_EVENT_DATA_INIT;
+                        if (!core.profileGetEventData ||
+                            core.profileGetEventData(events[i], &d) != QNN_SUCCESS)
+                            continue;
+                        type = d.type;
+                        value = d.value;
 
-                            // if this has sub-events
-                            // // TODO: decide when we want to do anything with this
-                            // if (type == QNN_PROFILE_EVENTTYPE_EXECUTE) {
-                            //     const QnnProfile_EventId_t *subEvents = nullptr;
-                            //     uint32_t numSubEvents = 0;
-                            //     core.profileGetSubEvents(events[i], &subEvents, &numSubEvents);
-                            // }
-                            
-                        }
-                        else
-                        {
-                            QnnProfile_EventData_t d = QNN_PROFILE_EVENT_DATA_INIT;
-                            if (!core.profileGetEventData ||
-                                core.profileGetEventData(events[i], &d) != QNN_SUCCESS)
-                                continue;
-                            type = d.type;
-                            value = d.value;
+                        // if this has sub-events
+                        // // TODO: decide when we want to do anything with this
+                        if (type == QNN_PROFILE_EVENTTYPE_EXECUTE) {
+                            const QnnProfile_EventId_t *subEvents = nullptr;
+                            uint32_t numSubEvents = 0;
+                            core.profileGetSubEvents(events[i], &subEvents, &numSubEvents);
+                            for (unsigned int j = 0; j < numSubEvents; ++j) {
+                                QnnProfile_EventType_t subType = 0;
+                                uint64_t subValue = 0;
+                                QnnProfile_EventData_t sd = QNN_PROFILE_EVENT_DATA_INIT; 
+                                if (!core.profileGetEventData || core.profileGetEventData(subEvents[j], &sd) != QNN_SUCCESS) {
+                                    logMsg("failed to get subevent data for event type=%u", type);
+                                    continue;
+                                }
+                                subType = sd.type;
+                                subValue = sd.value;
+                            }
                         }
 
                         // TODO: remove when dumping is complete
