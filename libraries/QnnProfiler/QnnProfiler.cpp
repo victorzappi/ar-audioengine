@@ -176,7 +176,7 @@ namespace ar {
             sampleRate_ = sampleRate;
             periodSize_ = periodSize;
             const float secs = opts_.seconds > 0 ? opts_.seconds : 0.0f;
-            maxRows_ = (unsigned)(opts_.seconds * sampleRate / periodSize);
+            maxRows_ = (unsigned)(secs * sampleRate / periodSize);
             rows_.assign(maxRows_, PeriodRow{});
 
             if (!opts_.writeDump) {

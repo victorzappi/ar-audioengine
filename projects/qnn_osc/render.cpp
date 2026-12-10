@@ -15,13 +15,11 @@
 // baked in at export time; pick the one whose batch size matches the
 // engine's --period-size.
 
-#include <algorithm>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
 #include <math.h>
-#include <time.h>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -29,7 +27,10 @@
 
 // clean-room QNN wrapper (public-API only)
 #include "QnnModel.h"
+#include "MonotonicClock.h"
 
+// per-period timing, QNN profile events and output dump (--profile / --out)
+#include "QnnProfiler.h"
 // AR includes
 #include "optparse.h"
 #include "render.h"
@@ -38,10 +39,13 @@
 std::string backendPath;
 std::string systemLibraryPath;
 std::string modelPath;
-// QnnModel::load() options: QNN log level, QNN profiling level, max profile events
+// QnnModel::load() options: QNN log level, QNN profiling level
 ar::qnn::LoadOptions loadOpts;
+// QnnProfiler options: recording window, output directory, which files to write
+ar::qnn::ProfilerOptions profOpts;
 
 std::unique_ptr<ar::qnn::QnnModel> model;
+std::unique_ptr<ar::qnn::QnnProfiler> prof;
 
 // App-specific variables
 // This project assumes a graph with a single model which has only one input and one output,
@@ -61,27 +65,6 @@ float frequency = 440;
 float amplitude = 0.8;
 float phase = 0.0;
 float phase_inc;
-
-// Profiling (--profile / --dump). All buffers are allocated in setup(), so
-// render() only writes into them; stats and the dump are produced in cleanup().
-float profileSeconds = 0; // recording window; 0 = profiling off
-std::string dumpPath;
-std::string timesPath;
-const size_t g_warmupPeriods = 10; // excluded from the steady-state stats
-size_t g_maxPeriods = 0;
-size_t g_periodIdx = 0;
-std::vector<uint64_t> g_execNs;        // execute() duration per period
-std::vector<uint64_t> g_periodStartNs; // render() entry time per period
-std::vector<float> g_dump;             // model output, period after period
-double g_loadMs = 0;
-unsigned int g_nExec = 0;
-
-static uint64_t nowNs()
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
 
 void showHelp()
 {
@@ -114,15 +97,21 @@ void showHelp()
         << "                              QNN backend profiling level passed to load().\n"
         << "                              Defaults to off.\n"
         << "\n"
-        << "  --profile          <SEC>    Time load() and every execute() for the first SEC\n"
-        << "                              seconds; prints a stats line at exit.\n"
+        << "  --profile          <SEC>    Record timestamps (and QNN profile events, see\n"
+        << "                              --qnn-profile-level) for every period of the first\n"
+        << "                              SEC seconds; prints a summary line at exit.\n"
         << "\n"
-        << "  --dump             <FILE>   Write the model output of the --profile window to\n"
-        << "                              FILE as raw float32 at exit. Requires --profile.\n"
+        << "  --out              <DIR>    Output directory for --times/--dump; created if\n"
+        << "                              missing. Files are DIR/<name>.times, .dump and\n"
+        << "                              .meta, where <name> is the last part of DIR.\n"
         << "\n"
-        << "  --times            <FILE>   Write every execute() duration of the --profile\n"
-        << "                              window to FILE as raw uint64 nanoseconds at exit.\n"
-        << "                              Requires --profile.\n"
+        << "  --times                     Write every recorded period (timestamps + QNN\n"
+        << "                              events) to <name>.times. Requires --profile, --out.\n"
+        << "\n"
+        << "  --dump                      Write the model output of the recorded periods to\n"
+        << "                              <name>.dump as raw float32. Requires --profile, --out.\n"
+        << "\n"
+        << "  --label            <NAME>   Free-form run name, written to the summary and .meta.\n"
         << "\n"
         << "  --project-help              Show this help message.\n"
         << std::endl;
@@ -141,8 +130,10 @@ void processCommandLine(char **argv)
         OPT_FREQ,
         OPT_AMP,
         OPT_PROFILE,
+        OPT_OUT,
         OPT_DUMP,
         OPT_TIMES,
+        OPT_LABEL,
         OPT_QNN_PROFILE_LEVEL,
         OPT_PROJECT_HELP,
     };
@@ -157,8 +148,10 @@ void processCommandLine(char **argv)
         {"freq", OPT_FREQ, OPTPARSE_REQUIRED},
         {"amp", OPT_AMP, OPTPARSE_REQUIRED},
         {"profile", OPT_PROFILE, OPTPARSE_REQUIRED},
-        {"dump", OPT_DUMP, OPTPARSE_REQUIRED},
-        {"times", OPT_TIMES, OPTPARSE_REQUIRED},
+        {"out", OPT_OUT, OPTPARSE_REQUIRED},
+        {"dump", OPT_DUMP, OPTPARSE_NONE},
+        {"times", OPT_TIMES, OPTPARSE_NONE},
+        {"label", OPT_LABEL, OPTPARSE_REQUIRED},
         {"qnn-profile-level", OPT_QNN_PROFILE_LEVEL, OPTPARSE_REQUIRED},
         {"project-help", OPT_PROJECT_HELP, OPTPARSE_NONE},
         {0, 0, OPTPARSE_NONE}};
@@ -222,17 +215,23 @@ void processCommandLine(char **argv)
             break;
         }
         case OPT_PROFILE: {
-            if (sscanf(opts.optarg, "%f", &profileSeconds) != 1 || profileSeconds <= 0) {
+            if (sscanf(opts.optarg, "%f", &profOpts.seconds) != 1 || profOpts.seconds <= 0) {
                 fprintf(stderr, "failed parsing profile duration '%s'\n", opts.optarg);
                 std::exit(EXIT_FAILURE);
             }
             break;
         }
+        case OPT_OUT:
+            profOpts.outPrefix = opts.optarg;
+            break;
         case OPT_DUMP:
-            dumpPath = opts.optarg;
+            profOpts.writeDump = true;
             break;
         case OPT_TIMES:
-            timesPath = opts.optarg;
+            profOpts.writeTimes = true;
+            break;
+        case OPT_LABEL:
+            profOpts.label = opts.optarg;
             break;
         case OPT_QNN_PROFILE_LEVEL: {
             const std::string level = opts.optarg;
@@ -270,20 +269,27 @@ int setup(struct audio_ctx *ctx, void *user_data)
         std::cerr << "qnn_osc: --qnn-model, --qnn-backend and --qnn-system are all required\n";
         return EXIT_FAILURE;
     }
-    if ((!dumpPath.empty() || !timesPath.empty()) && profileSeconds <= 0) {
+    if ((profOpts.writeDump || profOpts.writeTimes) && profOpts.seconds <= 0) {
         std::cerr << "qnn_osc: --dump and --times require --profile\n";
         return EXIT_FAILURE;
     }
 
-    
+    // set up the profiler first: it opens its output files now, so a bad --out
+    // fails here instead of after the run. The dump holds the one output channel.
+    prof.reset(new ar::qnn::QnnProfiler(profOpts));
+    if (!prof->setup(ctx->sample_rate, ctx->period_size, ctx->period_size)) {
+        std::cerr << "qnn_osc: failed to set up the profiler\n";
+        return EXIT_FAILURE;
+    }
+    prof->setModelInfo(modelPath, backendPath, loadOpts.profile);
 
     model.reset(new ar::qnn::QnnModel(backendPath, modelPath, systemLibraryPath));
-    const uint64_t loadStart = nowNs();
+    const uint64_t loadStart = ar::qnn::nowNs();
     if (!model->load(loadOpts)) {
         std::cerr << "qnn_osc: failed to load model\n";
         return EXIT_FAILURE;
     }
-    g_loadMs = (nowNs() - loadStart) / 1e6;
+    prof->setLoadNs(ar::qnn::nowNs() - loadStart);
 
     const std::vector<ar::qnn::TensorInfo> &inputs = model->inputs(g_graphIdx);
     const std::vector<ar::qnn::TensorInfo> &outputs = model->outputs(g_graphIdx);
@@ -326,32 +332,24 @@ int setup(struct audio_ctx *ctx, void *user_data)
 
     phase_inc = 2.0f * M_PI * frequency / (float)(ctx->sample_rate);
 
-    if (profileSeconds > 0) {
-        g_maxPeriods = (size_t)ceil(profileSeconds * ctx->sample_rate / ctx->period_size);
-        g_execNs.assign(g_maxPeriods, 0);
-        g_periodStartNs.assign(g_maxPeriods, 0);
-        if (!dumpPath.empty())
-            g_dump.assign(g_maxPeriods * ctx->period_size, 0.0f);
-    }
-
     // warmup execution, because first execute on .bin files on GPU has unusually high latency:
     for (size_t frame = 0; frame < ctx->period_size; ++frame) {
         const size_t inputOffset = frame * 2; // 2 input features
         g_inputDataBuffers[g_inputIdx][inputOffset] = 0.0f;
         g_inputDataBuffers[g_inputIdx][inputOffset + 1] = 0.0f;
     }
+    const uint64_t warmupStart = ar::qnn::nowNs();
     const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers);
+    prof->setWarmupNs(ar::qnn::nowNs() - warmupStart);
 
     if (!ok) { return EXIT_FAILURE; }
     return EXIT_SUCCESS;
 }
 
+// The prof-> calls do nothing once the --profile window is over (or without --profile).
 void render(struct audio_ctx *ctx, void *user_data)
 {
-    
-    const bool recording = g_periodIdx < g_maxPeriods;
-    if (recording)
-        g_periodStartNs[g_periodIdx] = nowNs();
+    prof->mark(ar::qnn::Mark::RenderStart);
 
     // 1. write float inputs (amplitude, phase) into the input buffer, row-major:
     //    the last dimension (2 features) varies fastest.
@@ -364,18 +362,17 @@ void render(struct audio_ctx *ctx, void *user_data)
     }
 
     // 2. run the model
-    const uint64_t execStart = recording ? nowNs() : 0;
-    const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers, (g_nExec % 20 == 0 ));
-    g_nExec++;
-    if (recording) {
-        g_execNs[g_periodIdx] = nowNs() - execStart;
-        if (!g_dump.empty())
-            memcpy(&g_dump[g_periodIdx * ctx->period_size], g_outputDataBuffers[g_outputIdx],
-                   ctx->period_size * sizeof(float));
-        ++g_periodIdx;
-    }
-    if (!ok)
+    prof->mark(ar::qnn::Mark::ExecuteStart);
+    const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers);
+    prof->mark(ar::qnn::Mark::ExecuteEnd);
+    prof->recordQnn(model->lastProfile());
+    prof->dumpOutput(g_outputDataBuffers[g_outputIdx]);
+    if (!ok) {
+        // still close the row, so a failed period shows up in the data
+        prof->mark(ar::qnn::Mark::RenderEnd);
+        prof->endPeriod();
         return;
+    }
 
     // 3. write the model outputs to the audio buffer (same sample to every channel)
     for (size_t frame = 0; frame < ctx->period_size; ++frame) {
@@ -383,78 +380,18 @@ void render(struct audio_ctx *ctx, void *user_data)
         for (unsigned int channel = 0; channel < ctx->channels; ++channel)
             ctx->audio_out[(frame * ctx->channels) + channel] = sample;
     }
-}
 
-// Prints one "key=value" line (times in microseconds) so runs can be parsed by script.
-static void printProfile(struct audio_ctx *ctx)
-{
-    const size_t n = g_periodIdx;
-    const double budgetUs = 1e6 * ctx->period_size / ctx->sample_rate;
-    printf("[qnn_osc profile] model=%s backend=%s period=%u rate=%u load_ms=%.3f budget_us=%.1f periods=%zu",
-           modelPath.c_str(), backendPath.c_str(), ctx->period_size, ctx->sample_rate, g_loadMs, budgetUs, n);
-
-    if (n > 0) {
-        double warmMax = 0;
-        for (size_t i = 1; i < std::min(n, g_warmupPeriods + 1); ++i)
-            warmMax = std::max(warmMax, g_execNs[i] / 1e3);
-        printf(" first_us=%.1f warmup_max_us=%.1f", g_execNs[0] / 1e3, warmMax);
-    }
-
-    if (n > g_warmupPeriods + 1) {
-        std::vector<double> us;
-        size_t over50 = 0, over100 = 0;
-        double sum = 0, sumSq = 0, maxGapUs = 0;
-        for (size_t i = g_warmupPeriods + 1; i < n; ++i) {
-            const double t = g_execNs[i] / 1e3;
-            us.push_back(t);
-            sum += t;
-            sumSq += t * t;
-            over50 += t > 0.5 * budgetUs;
-            over100 += t > budgetUs;
-            maxGapUs = std::max(maxGapUs, (g_periodStartNs[i] - g_periodStartNs[i - 1]) / 1e3);
-        }
-        std::sort(us.begin(), us.end());
-        auto pct = [&](double p) { return us[(size_t)(p * (us.size() - 1))]; };
-        const double mean = sum / us.size();
-        const double std = sqrt(std::max(0.0, sumSq / us.size() - mean * mean));
-        printf(" n=%zu min_us=%.1f mean_us=%.1f std_us=%.1f median_us=%.1f p99_us=%.1f p999_us=%.1f max_us=%.1f"
-               " over50=%zu over100=%zu max_gap_us=%.1f",
-               us.size(), us.front(), mean, std, pct(0.5), pct(0.99), pct(0.999), us.back(),
-               over50, over100, maxGapUs);
-    }
-    printf("\n");
-
-    // every period, warm-up included, so the analysis can choose what to drop
-    if (!timesPath.empty()) {
-        FILE *f = fopen(timesPath.c_str(), "wb");
-        if (!f) {
-            fprintf(stderr, "qnn_osc: cannot open times file '%s'\n", timesPath.c_str());
-        } else {
-            if (fwrite(g_execNs.data(), sizeof(uint64_t), n, f) != n)
-                fprintf(stderr, "qnn_osc: short write to times file '%s'\n", timesPath.c_str());
-            fclose(f);
-        }
-    }
-
-    if (!g_dump.empty()) {
-        FILE *f = fopen(dumpPath.c_str(), "wb");
-        if (!f) {
-            fprintf(stderr, "qnn_osc: cannot open dump file '%s'\n", dumpPath.c_str());
-            return;
-        }
-        const size_t samples = n * ctx->period_size;
-        if (fwrite(g_dump.data(), sizeof(float), samples, f) != samples)
-            fprintf(stderr, "qnn_osc: short write to dump file '%s'\n", dumpPath.c_str());
-        fclose(f);
-        printf("[qnn_osc profile] dumped %zu samples to %s\n", samples, dumpPath.c_str());
-    }
+    prof->mark(ar::qnn::Mark::RenderEnd);
+    prof->endPeriod();
 }
 
 void cleanup(struct audio_ctx *ctx, void *user_data)
 {
-
-    if (g_maxPeriods > 0)
-        printProfile(ctx);
+    // writes the --times/--dump/.meta files and prints the summary line
+    if (prof) {
+        prof->finish();
+        prof.reset();
+    }
 
     if (g_inputDataBuffers != nullptr) {
         for (size_t i = 0; i < g_numInputs; ++i)
