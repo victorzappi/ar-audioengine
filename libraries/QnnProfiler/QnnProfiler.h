@@ -1,12 +1,11 @@
 #pragma once
 #include "QnnModel.h"
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
-#include <ctime>
+#include <cstdio>
 
 // TODO: node times for 400
 
@@ -46,7 +45,7 @@ namespace ar {
 
         class QnnProfiler {
             public:
-                QnnProfiler(const ProfilerOptions &initOptions);
+                explicit QnnProfiler(const ProfilerOptions &initOptions);
                 QnnProfiler(const QnnProfiler&) = delete;
                 QnnProfiler &operator=(const QnnProfiler &) = delete;
                 ~QnnProfiler();  // closes any output file finish() didn't
@@ -82,7 +81,6 @@ namespace ar {
                 void closeFiles();
 
                 ProfilerOptions opts_;
-                bool isRecording_ = false;
                 std::vector<PeriodRow> rows_;
                 std::vector<float> dump_;
                 unsigned int maxRows_ = 0;
