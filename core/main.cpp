@@ -461,11 +461,15 @@ int audio_loop(struct settings *settings, struct pcm_ctx ctx[])
     // start streams
     if (cap && pcm_start(cap->pcm) < 0) {
         fprintf(stderr, "capture PCM start error: %s (errno=%d)\n", pcm_get_error(cap->pcm), errno);
+        cleanup(&actx, settings->user_argv);
         pcm_stop(pb->pcm);
         return -1;
     }
     if (pcm_start(pb->pcm) < 0) {
-        fprintf(stderr, "playback PCM start error: %s (errno=%d)\n", pcm_get_error(cap->pcm), errno);
+        fprintf(stderr, "playback PCM start error: %s (errno=%d)\n", pcm_get_error(pb->pcm), errno);
+        cleanup(&actx, settings->user_argv);
+        if (cap)
+            pcm_stop(cap->pcm);
         return -1;
     }
 
