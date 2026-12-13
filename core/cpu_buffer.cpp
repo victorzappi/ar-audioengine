@@ -43,6 +43,11 @@ static void *map_phys(const char *dev, uint32_t pa, size_t len, bool writable,
     close(fd);
     if (p == MAP_FAILED) {
         fprintf(stderr, "CPU buffer: cannot map 0x%08x + %zu from %s (%s)\n", pa, len, dev, strerror(err));
+        // ar_lpass_map refuses whole pages that fall outside the windows it was loaded with
+        if (err == EPERM)
+            fprintf(stderr, "CPU buffer: pages 0x%08x to 0x%08zx are outside the windows of %s; check the "
+                            "ar_lpass_map module parameters %s for this board\n",
+                    base, (size_t)base + total, dev, writable ? "mem_base and mem_size" : "regs_base and regs_size");
         return nullptr;
     }
     *map = p;
