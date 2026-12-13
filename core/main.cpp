@@ -532,12 +532,13 @@ int audio_loop(struct settings *settings, struct pcm_ctx ctx[])
 struct audio_thread_arg {
     struct settings *settings;
     struct pcm_ctx *ctx;
+    int ret;  // < 0 if the audio loop failed
 };
 
 static void *audio_thread_func(void *arg)
 {
     struct audio_thread_arg *a = (struct audio_thread_arg *)arg;
-    audio_loop(a->settings, a->ctx);
+    a->ret = audio_loop(a->settings, a->ctx);
     return nullptr;
 }
 
@@ -546,7 +547,7 @@ int start_audio(struct settings *settings, struct pcm_ctx ctx[])
     pthread_t thread;
     pthread_attr_t attr;
     struct sched_param param;
-    struct audio_thread_arg arg = { settings, ctx };
+    struct audio_thread_arg arg = { settings, ctx, 0 };
     int cpu = settings->cpu_affinity;
 
     pthread_attr_init(&attr);
@@ -574,7 +575,7 @@ int start_audio(struct settings *settings, struct pcm_ctx ctx[])
     pthread_attr_destroy(&attr);
     pthread_join(thread, nullptr);
 
-    return 0;
+    return arg.ret;
 }
 
 // ---------------------------------------------------------------------------
