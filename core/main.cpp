@@ -1063,7 +1063,7 @@ int audio_loop(struct settings *settings, struct pcm_ctx ctx[])
 struct audio_thread_arg {
     struct settings *settings;
     struct pcm_ctx *ctx;
-    int ret;  // < 0 if the thread could not run the audio loop
+    int ret;  // < 0 if the thread could not run the audio loop, or the loop failed
 };
 
 static void *audio_thread_func(void *arg)
@@ -1084,7 +1084,7 @@ static void *audio_thread_func(void *arg)
         }
     }
 
-    audio_loop(a->settings, a->ctx);
+    a->ret = audio_loop(a->settings, a->ctx);
 
     if (a->settings->evl)
         evl_rt_detach();
