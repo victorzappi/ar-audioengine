@@ -104,6 +104,12 @@ if(ADD_NAM)
     file(GLOB_RECURSE NAM_SOURCES ${NAM_DIR}/NAM/*.cpp)
     file(GLOB_RECURSE NAM_HEADERS ${NAM_DIR}/NAM/*.h)
     add_library(NAM STATIC ${NAM_SOURCES} ${NAM_HEADERS})
+    # NAM's own CMakeLists.txt turns its A2 fast path on by default (option
+    # NAM_ENABLE_A2_FAST): models with the A2 shape (8 or 3 channels) then run
+    # on a hand-optimized WaveNet instead of the generic one. Building from
+    # sources here bypasses that option, so the define is set explicitly.
+    # Without it, A2 models silently fall back to the generic path
+    target_compile_definitions(NAM PUBLIC NAM_ENABLE_A2_FAST)
     target_include_directories(NAM PUBLIC
         ${NAM_DIR}
         ${NAM_DIR}/Dependencies/eigen
