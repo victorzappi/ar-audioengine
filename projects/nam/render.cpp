@@ -26,6 +26,7 @@
 #include "NAM/get_dsp.h"
 #include <filesystem>
 #include <chrono>
+#include <exception>
 #include <string>
 
 
@@ -56,14 +57,20 @@ int setup(struct audio_ctx *ctx, void *user_data)
     // Load the audio file
     if (!player.setup(audiofilePath, true, true)) {
         printf("Error loading audio file '%s'\n", audiofilePath.c_str());
-        return false;
+        return -1;
     }
 
-    // Load the NAM model from .nam file
-    model = nam::get_dsp(std::filesystem::path(modelFilePath));
+    // Load the NAM model from .nam file (get_dsp throws if the file is
+    // missing or malformed)
+    try {
+        model = nam::get_dsp(std::filesystem::path(modelFilePath));
+    } catch (const std::exception &e) {
+        printf("Error loading NAM model '%s': %s\n", modelFilePath.c_str(), e.what());
+        return -1;
+    }
     if(model == nullptr) {
         printf("Error loading NAM model '%s'\n", modelFilePath.c_str());
-        return false;
+        return -1;
     }
 
     // Initialize the model with sample rate and block size (Reset() also
