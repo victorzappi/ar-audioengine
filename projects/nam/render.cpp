@@ -3,126 +3,113 @@
  * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
-/*
- * NAM WaveNet example for ar-audioengine
- * Processes a guitar DI recording through a Neural Amp Modeler WaveNet model.
- *
- * Uses NeuralAmpModelerCore to load a .nam file and run block-based inference.
- * The model is purely convolutional (no recurrence), so it processes
- * a full audio block at a time.
- *
- * Model: Full Rig Peavey 5150 No boost Mesa OS SM57
- * Source: TONE3000 (https://www.tone3000.com)
- *
- * This code example uses this sound from freesound:
- * Clean Electric Guitar by guitarman213
- * https://freesound.org/s/715794/ -- License: Creative Commons 0
- * The original file has been normalized, exported as a mono track
- * and resampled at 48 kHz.
- */
+// nam: loops a clean guitar recording through a Neural Amp Modeler (NAM)
+// WaveNet model and copies the result to every output channel.
+//
+// NeuralAmpModelerCore loads the .nam file and runs the model on a whole
+// period per call (the model is purely convolutional, with no recurrence).
+//
+// Model: Full Rig Peavey 5150 No boost Mesa OS SM57
+// Source: TONE3000 (https://www.tone3000.com)
+// NAM models are not bundled with the source: download the model and copy it
+// into the current working directory you launch the engine from.
+//
+// This code example uses this sound from freesound:
+// Clean Electric Guitar by guitarman213 -- https://freesound.org/s/715794/ -- License: Creative Commons 0
+// the original file has been normalized, exported as a mono track and
+// resampled at 48 kHz
+//
+// Both files are expected in the current working directory you launch the
+// engine from (not necessarily the executable's own directory -- see
+// kInputFile and kModelFile below).
 
 #include "render.h"
-#include "MonoFilePlayer.h"
+#include "AudioFile.h"
 #include "NAM/get_dsp.h"
-#include <filesystem>
-#include <chrono>
+
+#include <cstdio>
 #include <exception>
-#include <string>
+#include <filesystem>
+#include <memory>
+#include <vector>
 
+// the guitar recording has to have the same sample rate as the project!
+static const char *kInputFile = "715794__guitarman213__clean-electric-guitar_mono_norm_48k.wav";
+static const char *kModelFile = "Full Rig Peavey 5150 No boost Mesa OS SM57 - jp_is_out_of_tune.nam";
 
-// by default, all files must be in the current working directory you launch
-// the engine from (not necessarily the executable's own directory)
+static const float kVolume = 0.75f;
 
-// Audio file to process
-std::string audiofilePath = "./715794__guitarman213__clean-electric-guitar_mono_norm_48k.wav";
+static std::vector<float> sampleBuffer;
+static unsigned int readPos = 0;
 
-// NAM model file
-std::string modelFilePath = "./Full Rig Peavey 5150 No boost Mesa OS SM57 - jp_is_out_of_tune.nam";
+static std::unique_ptr<nam::DSP> model;
 
-float volume = 0.75;
+// one period of NAM input and output, in NAM's own sample type
+static std::vector<NAM_SAMPLE> inputBuffer;
+static std::vector<NAM_SAMPLE> outputBuffer;
 
-//------------------------------------
-
-MonoFilePlayer player;
-std::unique_ptr<nam::DSP> model;
-
-// Buffers for block-based NAM processing
-double *inputBuffer = nullptr;
-double *outputBuffer = nullptr;
-double *inputPtr = nullptr;
-double *outputPtr = nullptr;
-
-int setup(struct audio_ctx *ctx, void *user_data) 
+int setup(struct audio_ctx *ctx, void *user_data)
 {
-    // Load the audio file
-    if (!player.setup(audiofilePath, true, true)) {
-        printf("Error loading audio file '%s'\n", audiofilePath.c_str());
+    sampleBuffer = AudioFileUtilities::loadMono(kInputFile);
+    if (sampleBuffer.empty()) {
+        fprintf(stderr, "nam: failed to load audio file '%s' (expected in the current working directory)\n", kInputFile);
         return -1;
     }
 
-    // Load the NAM model from .nam file (get_dsp throws if the file is
-    // missing or malformed)
+    readPos = 0;
+
+    // get_dsp throws if the file is missing or malformed
     try {
-        model = nam::get_dsp(std::filesystem::path(modelFilePath));
+        model = nam::get_dsp(std::filesystem::path(kModelFile));
     } catch (const std::exception &e) {
-        printf("Error loading NAM model '%s': %s\n", modelFilePath.c_str(), e.what());
+        fprintf(stderr, "nam: failed to load model '%s': %s\n", kModelFile, e.what());
         return -1;
     }
-    if(model == nullptr) {
-        printf("Error loading NAM model '%s'\n", modelFilePath.c_str());
+    if (model == nullptr) {
+        fprintf(stderr, "nam: failed to load model '%s'\n", kModelFile);
         return -1;
     }
 
-    // Initialize the model with sample rate and block size (Reset() also
-    // prewarms the model)
+    // size the model's internal buffers for one period; Reset() also
+    // prewarms the model, so its state settles before the first real block
     model->Reset(ctx->sample_rate, ctx->period_size);
 
-    printf("NAM model loaded: %s\n", modelFilePath.c_str());
-    printf("Sample rate: %d, Block size: %d\n",
-           ctx->sample_rate, ctx->period_size);
+    inputBuffer.assign(ctx->period_size, 0);
+    outputBuffer.assign(ctx->period_size, 0);
 
-    // Allocate processing buffers (one block each)
-    inputBuffer = new double[ctx->period_size];
-    outputBuffer = new double[ctx->period_size];
-    inputPtr = inputBuffer;
-    outputPtr = outputBuffer;
+    printf("nam: loaded '%s' (%zu frames)\n", kInputFile, sampleBuffer.size());
+    printf("nam: loaded model '%s' (%u Hz, %u-frame periods)\n", kModelFile, ctx->sample_rate, ctx->period_size);
 
     return 0;
 }
 
-void render(struct audio_ctx *ctx, void *userData)
+void render(struct audio_ctx *ctx, void *user_data)
 {
-    // Fill input buffer from file player
-    for (unsigned int n=0; n<ctx->period_size; n++)
-        inputBuffer[n] = (double)player.process();
+    unsigned int pos = readPos;
+    unsigned int size = (unsigned int)sampleBuffer.size();
 
-    // Process the entire block through NAM (expects double**)
-    model->process(&inputPtr, &outputPtr, ctx->period_size);
-
-    /*
-    static int printCounter = 0;
-    if (++printCounter >= (int)(ctx->sample_rate / ctx->period_size))
-    {
-        float blockBudgetUs = ctx->sample_rate / ctx->period_size * 1e6f;
-        float load = inferUs / blockBudgetUs * 100.0f;
-        fprintf(stderr, "Inference: %.0f us | Budget: %.0f us | Load: %.1f%%\n",
-            inferUs, blockBudgetUs, load);
-        printCounter = 0;
+    for (unsigned int n = 0; n < ctx->period_size; n++) {
+        inputBuffer[n] = sampleBuffer[pos];
+        if (++pos == size)
+            pos = 0;
     }
-    */
-    // Write output to both channels
-    for (unsigned int n=0; n<ctx->period_size; n++) {
-        float out = (float)(outputBuffer[n] * volume);
-        //float out = (float)(inputBuffer[n] * volume);
 
-        for (unsigned int chn=0; chn<ctx->channels; chn++)
-            ctx->audio_out[(ctx->channels * n) + chn] = out;
+    readPos = pos;
+
+    // NAM takes one buffer per channel; the model is mono
+    NAM_SAMPLE *in = inputBuffer.data();
+    NAM_SAMPLE *out = outputBuffer.data();
+    model->process(&in, &out, ctx->period_size);
+
+    for (unsigned int n = 0; n < ctx->period_size; n++) {
+        float sample = (float)outputBuffer[n] * kVolume;
+
+        for (unsigned int c = 0; c < ctx->channels; c++)
+            ctx->audio_out[n * ctx->channels + c] = sample;
     }
 }
 
-void cleanup(struct audio_ctx *context, void *userData)
+void cleanup(struct audio_ctx *ctx, void *user_data)
 {
-    delete[] inputBuffer;
-    delete[] outputBuffer;
     model.reset();
 }
