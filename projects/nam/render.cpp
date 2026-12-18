@@ -66,9 +66,9 @@ int setup(struct audio_ctx *ctx, void *user_data)
         return false;
     }
 
-    // Initialize the model with sample rate and block size
+    // Initialize the model with sample rate and block size (Reset() also
+    // prewarms the model)
     model->Reset(ctx->sample_rate, ctx->period_size);
-    model->prewarm();
 
     printf("NAM model loaded: %s\n", modelFilePath.c_str());
     printf("Sample rate: %d, Block size: %d\n",
