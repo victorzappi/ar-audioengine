@@ -9,35 +9,43 @@
 // NeuralAmpModelerCore loads the .nam file and runs the model on a whole
 // period per call (the model is purely convolutional, with no recurrence).
 //
-// Model: Full Rig Peavey 5150 No boost Mesa OS SM57
-// Source: TONE3000 (https://www.tone3000.com)
-// NAM models are not bundled with the source: download the model and copy it
-// into the current working directory you launch the engine from.
+// The model isn't loaded from a fixed path in the source -- it's passed at
+// runtime with --nam-model, so one build runs any NAM model:
+//
+//   ./ar_audioengine [engine options] --nam-model <file.nam>
+//
+// NAM models are not bundled with the source: download one, for example
+// "Full Rig Peavey 5150 No boost Mesa OS SM57" from TONE3000
+// (https://www.tone3000.com), and copy it to the device.
 //
 // This code example uses this sound from freesound:
 // Clean Electric Guitar by guitarman213 -- https://freesound.org/s/715794/ -- License: Creative Commons 0
 // the original file has been normalized, exported as a mono track and
 // resampled at 48 kHz
 //
-// Both files are expected in the current working directory you launch the
-// engine from (not necessarily the executable's own directory -- see
-// kInputFile and kModelFile below).
+// The audio file is expected in the current working directory you launch
+// the engine from (not necessarily the executable's own directory -- see
+// kInputFile below).
 
 #include "render.h"
 #include "AudioFile.h"
 #include "NAM/get_dsp.h"
+#include "optparse.h"
 
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
 
 // the guitar recording has to have the same sample rate as the project!
 static const char *kInputFile = "715794__guitarman213__clean-electric-guitar_mono_norm_48k.wav";
-static const char *kModelFile = "Full Rig Peavey 5150 No boost Mesa OS SM57 - jp_is_out_of_tune.nam";
 
 static const float kVolume = 0.75f;
+
+// set by --nam-model
+static std::string modelPath;
 
 static std::vector<float> sampleBuffer;
 static unsigned int readPos = 0;
@@ -48,8 +56,56 @@ static std::unique_ptr<nam::DSP> model;
 static std::vector<NAM_SAMPLE> inputBuffer;
 static std::vector<NAM_SAMPLE> outputBuffer;
 
+static void printUsage()
+{
+    fprintf(stderr, "nam: usage: ar_audioengine [engine options] --nam-model <file.nam>\n");
+}
+
+// parse the arguments the engine forwards to the project. returns 0 on
+// success, -1 on error. the engine has already opened the PCMs when setup()
+// runs, so errors are returned to it (it then closes them) instead of exiting.
+static int processCommandLine(char **argv)
+{
+    // long-only option ids: start past the ASCII range so optparse treats them as
+    // long-form only, i.e. there are no single-char short options
+    // short-form may easily clash with the many arguments dealt with by main
+    enum {
+        OPT_NAM_MODEL = 256,
+    };
+
+    int c;
+    struct optparse opts;
+    struct optparse_long long_options[] = {
+        {"nam-model", OPT_NAM_MODEL, OPTPARSE_REQUIRED},
+        {0, 0, OPTPARSE_NONE}};
+
+    optparse_init(&opts, argv);
+    while ((c = optparse_long(&opts, long_options, NULL)) != -1) {
+        switch (c) {
+        case OPT_NAM_MODEL:
+            modelPath = opts.optarg;
+            break;
+        case '?':
+            fprintf(stderr, "nam: %s\n", opts.errmsg);
+            printUsage();
+            return -1;
+        }
+    }
+
+    if (modelPath.empty()) {
+        fprintf(stderr, "nam: no model given\n");
+        printUsage();
+        return -1;
+    }
+
+    return 0;
+}
+
 int setup(struct audio_ctx *ctx, void *user_data)
 {
+    if (processCommandLine((char **)user_data) != 0)
+        return -1;
+
     sampleBuffer = AudioFileUtilities::loadMono(kInputFile);
     if (sampleBuffer.empty()) {
         fprintf(stderr, "nam: failed to load audio file '%s' (expected in the current working directory)\n", kInputFile);
@@ -60,13 +116,13 @@ int setup(struct audio_ctx *ctx, void *user_data)
 
     // get_dsp throws if the file is missing or malformed
     try {
-        model = nam::get_dsp(std::filesystem::path(kModelFile));
+        model = nam::get_dsp(std::filesystem::path(modelPath));
     } catch (const std::exception &e) {
-        fprintf(stderr, "nam: failed to load model '%s': %s\n", kModelFile, e.what());
+        fprintf(stderr, "nam: failed to load model '%s': %s\n", modelPath.c_str(), e.what());
         return -1;
     }
     if (model == nullptr) {
-        fprintf(stderr, "nam: failed to load model '%s'\n", kModelFile);
+        fprintf(stderr, "nam: failed to load model '%s'\n", modelPath.c_str());
         return -1;
     }
 
@@ -78,7 +134,7 @@ int setup(struct audio_ctx *ctx, void *user_data)
     outputBuffer.assign(ctx->period_size, 0);
 
     printf("nam: loaded '%s' (%zu frames)\n", kInputFile, sampleBuffer.size());
-    printf("nam: loaded model '%s' (%u Hz, %u-frame periods)\n", kModelFile, ctx->sample_rate, ctx->period_size);
+    printf("nam: loaded model '%s' (%u Hz, %u-frame periods)\n", modelPath.c_str(), ctx->sample_rate, ctx->period_size);
 
     return 0;
 }
