@@ -115,7 +115,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Debug
 cmake -B build -DMIXER_PATHS=/path/to/mixer_paths.xml -DBACKEND_CONF_FILE=/path/to/backend_conf.xml -DCARDS_CONF_FILE=/path/to/card-defs.xml
 ```
 
-If not passed, the default configuration XML files will target the [Qualcomm RB3 Gen 2](https://www.qualcomm.com/developer/hardware/rb3-gen-2-development-kit) board.\
+If not passed, the default configuration XML files will target the [Qualcomm RB3 Gen 2](https://www.qualcomm.com/developer/hardware/rb3-gen-2-development-kit) board with Qualcomm Linux 1.8 (other boards: see [Board settings](#board-settings)).\
 All options can be combined in a single configure command.
 
 ### Clean
@@ -153,6 +153,59 @@ units, for example:
 systemctl --user stop pipewire.socket pipewire-pulse.socket pipewire.service pipewire-pulse.service wireplumber.service
 # PulseAudio
 systemctl --user stop pulseaudio.socket pulseaudio.service
+```
+
+### Board settings
+
+Some of the values the engine needs change from board to board, and even between two
+Linux images on the same board: the sound card and PCM device numbers, the names of
+the hardware mixer paths, the device graph key values, and where the image keeps the
+board's mixer paths, backend configuration and card definition XML files. They depend
+on the board's audio hardware (codecs, amplifiers, which audio interfaces are wired)
+and on how its Linux image sets up the sound card and AudioReach.
+
+The engine's defaults are the values of the Qualcomm RB3 Gen 2 with Qualcomm Linux
+(QLI) 1.8. On any other board or image, pass that board's values: the numbers, mixer
+paths and graph key values on the command line (see [Options](#options)), and the XML
+file locations when you configure the build (see [Build options](#build-options)).
+
+The table lists the boards tested so far, and it will grow as more boards are tested.
+
+| Setting | Option | RB3 Gen 2, QLI 1.8 (defaults) | RUBIK Pi 3, QLI 1.5 |
+|---|---|---|---|
+| Virtual card | `-c` | `100` | `100` |
+| Physical card | `-s` | `0` | `0` |
+| Playback virtual device | `-d` | `100` | `100` |
+| Playback physical device | `-e` | `2` | `2` |
+| Capture virtual device | `-D` | `101` | `101` |
+| Capture physical device | `-E` | `3` | `3` |
+| Playback mixer path | `-o` | `speaker` | `headphones` |
+| Capture mixer path | `-O` | `speaker-mic` | `headset-mic` |
+| Playback device graph key value | `-z` | `SPEAKER` | `SPEAKER` |
+| Capture device graph key value | `-Z` | `SPEAKER_MIC` | `SPEAKER_MIC` |
+| Playback device PP graph key value | `-y` | `DEVICEPP_RX_AUDIO_MBDRC` | `DEVICEPP_RX_AUDIO_MBDRC` |
+| Capture device PP graph key value | `-Y` | `DEVICEPP_TX_AUDIO_FLUENCE_SMECNS` | `DEVICEPP_TX_AUDIO_FLUENCE_SMECNS` |
+| Mixer paths file | `-DMIXER_PATHS` | `/etc/mixer_paths_QCS6490_RB3Gen2.xml` | `/etc/mixer_paths_qcm6490_idp.xml` |
+| Backend configuration file | `-DBACKEND_CONF_FILE` | `/etc/backend_conf.xml` | `/etc/backend_conf.xml` |
+| Card definitions file | `-DCARDS_CONF_FILE` | `/etc/card-defs.xml` | `/etc/card-defs.xml` |
+
+#### RUBIK Pi 3 (QLI 1.5)
+
+On the RUBIK Pi 3, audio goes through the 3.5 mm headset jack (ES8316 codec). On its
+QLI 1.5 image, PulseAudio runs as a system service, so stop it first, as root:
+
+```bash
+systemctl stop pulseaudio.service
+```
+
+Then configure the build with the board's mixer paths file, build, and run with the
+board's values (when cross-compiling, add the toolchain file to the first command, as in
+[Cross-compilation](#cross-compilation)):
+
+```bash
+cmake -B build -DMIXER_PATHS=/etc/mixer_paths_qcm6490_idp.xml
+cmake --build build
+./build/ar_audioengine -c 100 -s 0 -d 100 -e 2 -D 101 -E 3 -o headphones -O headset-mic -z SPEAKER -Z SPEAKER_MIC -y DEVICEPP_RX_AUDIO_MBDRC -Y DEVICEPP_TX_AUDIO_FLUENCE_SMECNS
 ```
 
 ### Options
