@@ -12,7 +12,11 @@
 // The model isn't loaded from a fixed path in the source -- it's passed at
 // runtime with --nam-model, so one build runs any NAM model:
 //
-//   ./ar_audioengine [engine options] --nam-model <file.nam>
+//   ./ar_audioengine [engine options] --nam-model <file.nam> [--nam-size <0..1>]
+//
+// A slimmable model, such as an A2 file that holds an A2-Lite and an A2-Full
+// submodel, runs its largest size unless --nam-size picks a smaller one
+// (0 is the smallest, 1 the largest).
 //
 // NAM models are not bundled with the source: download one, for example
 // "Full Rig Peavey 5150 No boost Mesa OS SM57" from TONE3000
@@ -30,6 +34,7 @@
 #include "render.h"
 #include "AudioFile.h"
 #include "NAM/get_dsp.h"
+#include "NAM/slimmable.h"
 #include "optparse.h"
 
 #include <cstdio>
@@ -46,6 +51,8 @@ static const float kVolume = 0.75f;
 
 // set by --nam-model
 static std::string modelPath;
+// set by --nam-size; negative when not given
+static double modelSize = -1.0;
 
 static std::vector<float> sampleBuffer;
 static unsigned int readPos = 0;
@@ -58,7 +65,7 @@ static std::vector<NAM_SAMPLE> outputBuffer;
 
 static void printUsage()
 {
-    fprintf(stderr, "nam: usage: ar_audioengine [engine options] --nam-model <file.nam>\n");
+    fprintf(stderr, "nam: usage: ar_audioengine [engine options] --nam-model <file.nam> [--nam-size <0..1>]\n");
 }
 
 // parse the arguments the engine forwards to the project. returns 0 on
@@ -71,12 +78,14 @@ static int processCommandLine(char **argv)
     // short-form may easily clash with the many arguments dealt with by main
     enum {
         OPT_NAM_MODEL = 256,
+        OPT_NAM_SIZE,
     };
 
     int c;
     struct optparse opts;
     struct optparse_long long_options[] = {
         {"nam-model", OPT_NAM_MODEL, OPTPARSE_REQUIRED},
+        {"nam-size", OPT_NAM_SIZE, OPTPARSE_REQUIRED},
         {0, 0, OPTPARSE_NONE}};
 
     optparse_init(&opts, argv);
@@ -84,6 +93,13 @@ static int processCommandLine(char **argv)
         switch (c) {
         case OPT_NAM_MODEL:
             modelPath = opts.optarg;
+            break;
+        case OPT_NAM_SIZE:
+            if (sscanf(opts.optarg, "%lf", &modelSize) != 1 || modelSize < 0.0 || modelSize > 1.0) {
+                fprintf(stderr, "nam: invalid size '%s' (must be between 0 and 1)\n", opts.optarg);
+                printUsage();
+                return -1;
+            }
             break;
         case '?':
             fprintf(stderr, "nam: %s\n", opts.errmsg);
@@ -129,6 +145,21 @@ int setup(struct audio_ctx *ctx, void *user_data)
     // size the model's internal buffers for one period; Reset() also
     // prewarms the model, so its state settles before the first real block
     model->Reset(ctx->sample_rate, ctx->period_size);
+
+    // pick the size of a slimmable model; the switch resets and prewarms the
+    // chosen submodel
+    auto *slimmable = dynamic_cast<nam::SlimmableModel *>(model.get());
+    if (slimmable != nullptr) {
+        if (modelSize >= 0.0)
+            slimmable->SetSlimmableSize(modelSize);
+        printf("nam: slimmable model, sizes split at");
+        for (double breakpoint : slimmable->GetSlimmableSizeBreakpoints())
+            printf(" %.2f", breakpoint);
+        printf("; running size %.2f\n", modelSize >= 0.0 ? modelSize : 1.0);
+    } else if (modelSize >= 0.0) {
+        fprintf(stderr, "nam: --nam-size given, but model '%s' has only one size\n", modelPath.c_str());
+        return -1;
+    }
 
     inputBuffer.assign(ctx->period_size, 0);
     outputBuffer.assign(ctx->period_size, 0);
