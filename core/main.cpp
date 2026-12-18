@@ -484,19 +484,26 @@ static void report_hw_ep_start_status(struct settings *settings)
 // ---------------------------------------------------------------------------
 // the loop: CPU-buffer route
 // ---------------------------------------------------------------------------
-// the engine works on the Codec DMAs' own double buffers, like Bela: when the capture
-// DMA finishes a period, the loop reads it, renders, and writes the playback period
-// after the one the playback DMA reads now. the DSP does nothing per block. latency:
-// 2 periods from capture to playback. the time for a block, from the end of the capture
-// period to the playback DMA reading the period written, is one period less the playback
-// DMA's read-ahead (its FIFO watermark, 1 frame by default)
+// the engine works on the DMAs' own double buffers, like Bela: when the capture DMA
+// finishes a period, the loop reads it, renders, and writes the playback period 2 periods
+// after it (in a double buffer, the one with the same index). the DSP does nothing per
+// block. latency: 2 periods from capture to playback, whatever render() takes. the time
+// for a block, from the end of the capture period to the playback DMA reading the period
+// written, is one period plus where the playback DMA is then:
+// - RB3 Gen 2 (Codec DMA): it has already left that period and reads one frame ahead, so
+//   one period less a frame
+// - RUBIK Pi 3 (I2S): it is still reading the end of that period and leaves it 10 or 31 us
+//   later (one or the other at each start), so one period plus 10 or 31 us. the loop
+//   waits for it to leave the period before writing
+// the period written must not depend on when render() ends: if it did (the first period
+// the playback DMA has not started), a render() that ends just as the playback DMA leaves
+// a period would have its block written late, at every block
 
 // what the CPU-buffer loop counted
 struct cpu_buffer_stats {
     uint64_t blocks;
-    unsigned int late;       // the playback DMA reached the period while it was written
-    unsigned int skipped;    // a playback period was not written in its turn
-    uint64_t first_bad;      // block of the first late or skipped period
+    unsigned int late;       // the playback DMA reached the period before it was written
+    uint64_t first_late;     // block of the first late period
 };
 
 // before the start: CPU-buffer mode on both endpoints, with their FIFO watermarks, and
@@ -560,7 +567,6 @@ static void cpu_buffer_loop(struct settings *settings, struct pcm_ctx *pb, struc
                             struct cpu_buffer_dma *cap_dma, struct cpu_buffer_stats *stats)
 {
     unsigned int cap_period = cpu_buffer_period(cap_dma);
-    int last_written = -1;
 
     while (!should_stop.load()) {
         // wait for the capture DMA to finish its period
@@ -573,31 +579,36 @@ static void cpu_buffer_loop(struct settings *settings, struct pcm_ctx *pb, struc
         unsigned int done = cap_period;
         cap_period = now;
 
+        // the playback period for this block, 2 periods after the captured one, and whether
+        // the playback DMA is still reading it (RUBIK Pi 3)
+        unsigned int target = (done + 2) % pb_dma->num_periods;
+        bool pending = cpu_buffer_fetched_period(pb_dma) == target;
+
         cpu_buffer_read_barrier();
         cpu_buffer_read(cap_dma, done, cap->audio_buffer);
 
         // user API function
         render(actx, settings->user_argv);
 
-        // the playback period after the one the DMA read its last word from: the first
-        // one it has not started reading
-        unsigned int reading = cpu_buffer_fetched_period(pb_dma);
-        unsigned int next = (reading + 1) % pb_dma->num_periods;
-        if (last_written >= 0 && next != (unsigned int)(last_written + 1) % pb_dma->num_periods) {
-            if (stats->late + stats->skipped == 0)
-                stats->first_bad = stats->blocks;
-            stats->skipped++;
+        // wait for the playback DMA to leave the period. it comes back to it one period
+        // later, after the capture DMA finishes its next period: from then on, the playback
+        // DMA in the period means the block is late, and waiting stops. the wait is never
+        // longer than a period, and a stop request is seen at the top of the loop
+        while (pending && cpu_buffer_fetched_period(pb_dma) == target &&
+               cpu_buffer_period(cap_dma) == cap_period) {
+            if (g_evl)
+                evl_rt_usleep(EVL_POLL_SLEEP_US);
         }
-        cpu_buffer_write(pb_dma, next, pb->audio_buffer);
+        cpu_buffer_write(pb_dma, target, pb->audio_buffer);
         memset(pb->audio_buffer, 0, pb->num_samples * sizeof(float));
         cpu_buffer_write_barrier();
-        // no word of the block read yet: it was in time
-        if (cpu_buffer_fetched_period(pb_dma) != reading) {
-            if (stats->late + stats->skipped == 0)
-                stats->first_bad = stats->blocks;
+        // the playback DMA in the period now: it read part of it before the block was
+        // written, so the block was late
+        if (cpu_buffer_fetched_period(pb_dma) == target) {
+            if (stats->late == 0)
+                stats->first_late = stats->blocks;
             stats->late++;
         }
-        last_written = (int)next;
         stats->blocks++;
     }
 }
@@ -693,9 +704,9 @@ int audio_loop(struct settings *settings, struct pcm_ctx ctx[])
     pcm_stop(cap->pcm);
     pcm_stop(pb->pcm);
 
-    if (cpu_stats.late || cpu_stats.skipped)
-        fprintf(stderr, "CPU buffer: %u late and %u skipped playback periods (first at block %llu)\n",
-                cpu_stats.late, cpu_stats.skipped, (unsigned long long)cpu_stats.first_bad);
+    if (cpu_stats.late)
+        fprintf(stderr, "CPU buffer: %u late playback periods (first at block %llu)\n",
+                cpu_stats.late, (unsigned long long)cpu_stats.first_late);
     if (g_verbose)
         printf("CPU buffer: %llu blocks\n", (unsigned long long)cpu_stats.blocks);
     if (settings->evl) {

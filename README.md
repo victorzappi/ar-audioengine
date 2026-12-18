@@ -293,9 +293,10 @@ which shifts capture by about 0.5 ms.
 ### CPU-buffer route
 
 The engine works on the Codec DMAs' own double buffers, as Bela does. When the capture DMA
-finishes a period, the engine reads it, calls `render()`, and writes the first playback
-period the playback DMA has not started reading. The DSP does nothing per block. From
-capture to playback takes 2 periods, at every block size. With the kernel's `fs_sync_va`,
+finishes a period, the engine reads it, calls `render()`, and writes the playback period 2
+periods after it (in the double buffer, the one with the same index). The DSP does nothing
+per block. From capture to playback takes 2 periods, at every block size and whatever
+`render()` takes. With the kernel's `fs_sync_va`,
 each block has one period less one frame from the end of its capture period until the
 playback DMA reads it: 20.8 us at 2-frame blocks, 41.7 us at 3 frames and 62.6 us at 4
 frames, the same at every power-up. Without it, the codecs' frame ticks fall anywhere
@@ -372,9 +373,17 @@ Run it with the board's backend and mixer paths: `-s 0 -e 0 -E 1 -o headphones -
 -z HEADPHONES -Z HEADPHONE_MIC -Y 0`. On 2026-12-05 (QLI 2.1 Xenomai image for the Rubik,
 `--evl -m 7 -g`): 4-frame blocks for 7.9 s and 2-frame blocks for 9.9 s, 0 late and 0
 skipped periods, playback enabled 55 us after capture (aligned start), watermark 1 word.
+On the Rubik the playback DMA is still reading the end of a block's period when the capture
+period ends, and leaves it 10 or 31 us later (one or the other at each start, measured over
+32 starts on 2026-12-18): the engine waits for it before writing, and each block has one
+period plus 10 or 31 us. Until then the engine wrote the first period the playback DMA had
+not started, so that period changed with when `render()` ended: a `render()` ending within
+those 10 or 31 us gave 1 period of latency instead of 2, and one ending close to them made
+every block late (for the `nam` project, at some block sizes on about half the starts).
 `fs_sync_va` is an RB3 item (its WSA and VA macros); the Rubik image's kernel has the glink fix.
 
-At exit the engine reports any late or skipped playback periods. On the RB3 Gen 2 (QLI
+At exit the engine reports any late playback periods (until 2026-12-18 it also reported
+skipped ones: with a fixed period there are none). On the RB3 Gen 2 (QLI
 2.1 Xenomai image, stock ACDB and AGM PCM plugin), `-m 7 -g`, 10 s per run:
 
 | Block | With `--evl` | Without EVL |
