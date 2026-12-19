@@ -33,6 +33,7 @@ configure, build and clean commands in CMakeLists.txt
 #include "hw_mixer.h"
 #include "agm_mixer.h"
 #include "cpu_perf.h"
+#include "usb_off.h"
 #include "evl_rt.h"
 #include "cpu_buffer.h"
 #include "render.h"
@@ -811,6 +812,7 @@ int main(int argc, char **argv)
     set_hw_mixer_verbose(settings.verbose);
     set_agm_mixer_verbose(settings.verbose);
     set_cpu_perf_verbose(settings.verbose);
+    set_usb_off_verbose(settings.verbose);
 
     // EVL route: check for EVL before opening anything, so that --evl fails cleanly
     // on boards without it
@@ -886,6 +888,11 @@ int main(int argc, char **argv)
     }
 
     struct governor_snapshot gov_snap = {};  // zero-init: restore is a no-op if never forced
+    struct usb_off_snapshot usb_snap = {};   // zero-init: reconnect is a no-op if none disconnected
+
+    // USB devices whose activity would get into the audio (--usb-off), off for the run
+    if (settings.usb_off_count > 0)
+        disconnect_usb_devices(settings.usb_off, settings.usb_off_count, &usb_snap);
 
     if (settings.force_performance_governor)
         force_performance_governor(&gov_snap);
@@ -894,6 +901,8 @@ int main(int argc, char **argv)
 
     if (settings.force_performance_governor)
         restore_governors(&gov_snap);
+
+    reconnect_usb_devices(&usb_snap);
 
     if (rc_audio < 0) {
         cleanup_pcm(ctx);

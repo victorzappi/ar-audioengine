@@ -34,6 +34,7 @@ void init_settings(struct settings *settings)
     settings->physical_card = 0;
     settings->cpu_affinity = CPU_AFFINITY_UNSET;
     settings->force_performance_governor = false;
+    settings->usb_off_count = 0;
     settings->evl = false;
     settings->verbose = false;
     settings->user_argv = nullptr;  // populated by parse_cli
@@ -157,6 +158,7 @@ static void print_usage(const char *argv0)
     fprintf(stderr, "-p | --period-size <size>              The block: frames per Codec DMA period, playback and capture\n");
     fprintf(stderr, "-m | --cpu-affinity <cpu index>        Pin the audio thread to this 0-based CPU index (default: unset, no affinity)\n");
     fprintf(stderr, "-g | --performance-governor             Force every online CPU's scaling governor to 'performance' for the duration of the audio thread (default off)\n");
+    fprintf(stderr, "     --usb-off <device>                 Disconnect this USB device for the run, reconnected on exit: a sysfs name (e.g. 3-3) or vendor:product (e.g. 0b95:1790); repeatable\n");
     fprintf(stderr, "-h | --help                            Print this help and exit\n");
     fprintf(stderr, "     --evl                              Run the audio thread out-of-band under EVL (Xenomai 4); needs a build with -DEVL=ON (default off)\n");
     fprintf(stderr, "     --verbose                          Print engine diagnostics (device/graph setup, mixer ctls, CPU pinning...); default off, only the startup banner is printed\n");
@@ -219,6 +221,7 @@ int parse_cli(int argc, char **argv, struct settings *settings)
         OPT_EVL,
         OPT_PB_WATERMARK,
         OPT_CAP_WATERMARK,
+        OPT_USB_OFF,
     };
 
     struct optparse opts;
@@ -259,6 +262,7 @@ int parse_cli(int argc, char **argv, struct settings *settings)
         { "evl",                     OPT_EVL,              OPTPARSE_NONE     },
         { "playback-watermark",      OPT_PB_WATERMARK,     OPTPARSE_REQUIRED },
         { "capture-watermark",       OPT_CAP_WATERMARK,    OPTPARSE_REQUIRED },
+        { "usb-off",                 OPT_USB_OFF,          OPTPARSE_REQUIRED },
         { 0, 0, OPTPARSE_NONE }
     };
 
@@ -318,6 +322,18 @@ int parse_cli(int argc, char **argv, struct settings *settings)
                 fprintf(stderr, "failed parsing capture watermark '%s'\n", opts.optarg);
                 return -1;
             }
+            break;
+        case OPT_USB_OFF:
+            if (validate_usb_off_spec(opts.optarg) != 0) {
+                fprintf(stderr, "invalid USB device '%s' (a sysfs name like 3-3, or vendor:product like 0b95:1790)\n",
+                        opts.optarg);
+                return -1;
+            }
+            if (settings->usb_off_count >= MAX_USB_OFF_DEVICES) {
+                fprintf(stderr, "too many --usb-off devices (at most %d)\n", MAX_USB_OFF_DEVICES);
+                return -1;
+            }
+            settings->usb_off[settings->usb_off_count++] = opts.optarg;
             break;
         // ----- playback -----
         case 'd':
