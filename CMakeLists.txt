@@ -73,7 +73,6 @@ set(CORE_SRCS
     core/hw_mixer.cpp
     core/agm_mixer.cpp
     core/cpu_perf.cpp
-    core/usb_off.cpp
     core/evl_rt.cpp
     core/cpu_buffer.cpp
 )

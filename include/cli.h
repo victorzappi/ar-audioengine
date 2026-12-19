@@ -8,7 +8,6 @@
 
 #include <tinyalsa/asoundlib.h>  // struct pcm_config, PCM_OUT / PCM_IN, enum pcm_format
 #include <agm/agm_api.h>         // struct agm_key_value
-#include "usb_off.h"              // MAX_USB_OFF_DEVICES
 
 // one audio direction (playback or capture): device, routing names, mixer path,
 // graph keys, and pcm config. params shared across both directions live in
@@ -43,8 +42,6 @@ struct settings {
     int cpu_affinity;              // CLI -m; unset (no affinity) by default -- see
                                    // CPU_AFFINITY_UNSET in cpu_perf.h
     bool force_performance_governor; // CLI -g; defaults off
-    const char *usb_off[MAX_USB_OFF_DEVICES]; // CLI --usb-off (repeatable): USB devices disconnected
-    int usb_off_count;                        // for the run; the strings belong to argv
     bool evl;                      // CLI --evl; defaults off. the audio thread runs out-of-band
                                    // under EVL (Xenomai 4)
     bool verbose;                  // CLI --verbose; defaults off (engine prints only
