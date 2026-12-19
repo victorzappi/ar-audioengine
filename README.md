@@ -194,15 +194,9 @@ the Codec DMAs run in. Both backends must have the same rate.
 | `-p`, `--period-size` | The block: frames per Codec DMA period, both streams | `960` |
 | `-m`, `--cpu-affinity` | Pin the audio thread to this 0-based CPU index | unset (no affinity) |
 | `-g`, `--performance-governor` | Force every online CPU's scaling governor to `performance` for the run, restored on exit | `off` |
-| `--usb-off <device>` | Disconnect a USB device for the run, reconnected on exit: a sysfs name (`3-3`) or vendor:product (`0b95:1790`); repeatable | none |
 | `--evl` | Run the audio thread out-of-band under EVL (Xenomai 4); needs a build with `-DEVL=ON` | `off` |
 | `-h`, `--help` | Print help and exit | |
 | `--verbose` | Print engine diagnostics (device/graph setup, mixer ctls, CPU pinning, DMA addresses...) | `off` |
-
-`--usb-off` writes 0 to the device's `/sys/bus/usb/devices/<name>/authorized` (root needed),
-which unbinds its drivers and stops its bus activity, and writes 1 at exit. Use it for a
-device whose activity gets into the audio: see the RUBIK Pi 3 notes for its onboard Ethernet.
-A device that cannot be disconnected is skipped with a warning.
 
 `--performance-governor` needs write access to
 `/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` (root, or matching
@@ -376,11 +370,13 @@ LPASS memory at `0x03A1xxxx`:
 options ar_lpass_map mem_base=0x03260000,0x0336c000,0x03a10000 mem_size=0xc000,0x3000,0x1000
 ```
 Run it with the board's backend and mixer paths: `-s 0 -e 0 -E 1 -o headphones -O headset-mic
--z HEADPHONES -Z HEADPHONE_MIC -Y 0`. For runs that use the headset mic, add `--usb-off 0b95:1790`:
-the onboard Ethernet chip (an ASIX AX88179B on the PCIe USB 3 controller) talks to its
-controller every 32 ms even with no cable, and each burst is a click in the mic input, a
-31.25 Hz buzz at about -45 dBFS RMS. Measured on 2026-12-19: with the chip disconnected the
-click is gone and the idle mic noise drops by 11 dB, to -54 dBFS RMS. Ethernet comes back at exit. On 2026-12-05 (QLI 2.1 Xenomai image for the Rubik,
+-z HEADPHONES -Z HEADPHONE_MIC -Y 0`. The onboard Ethernet chip used to put a click every
+32 ms into the headset-mic input, a 31.25 Hz buzz. The click came from PCIe Clock PM on the
+link of the USB 3 controller (`0000:01:00.0`), which the chip wakes every 32 ms, and the
+board's image now turns Clock PM and ASPM off on that link with a udev rule. The idle mic
+noise in the audio band is then about -55 dBFS RMS, the same as with the chip disconnected.
+On an image without that rule, write 0 (as root) to `clkpm`, `l1_aspm` and `l0s_aspm` in
+`/sys/bus/pci/devices/0000:01:00.0/link/`. On 2026-12-05 (QLI 2.1 Xenomai image for the Rubik,
 `--evl -m 7 -g`): 4-frame blocks for 7.9 s and 2-frame blocks for 9.9 s, 0 late and 0
 skipped periods, playback enabled 55 us after capture (aligned start), watermark 1 word.
 On the Rubik the playback DMA is still reading the end of a block's period when the capture
