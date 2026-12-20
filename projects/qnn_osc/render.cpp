@@ -349,8 +349,6 @@ int setup(struct audio_ctx *ctx, void *user_data)
 // The prof-> calls do nothing once the --profile window is over (or without --profile).
 void render(struct audio_ctx *ctx, void *user_data)
 {
-    prof->mark(ar::qnn::Mark::RenderStart);
-
     // 1. write float inputs (amplitude, phase) into the input buffer, row-major:
     //    the last dimension (2 features) varies fastest.
     for (size_t frame = 0; frame < ctx->period_size; ++frame) {
@@ -362,14 +360,11 @@ void render(struct audio_ctx *ctx, void *user_data)
     }
 
     // 2. run the model
-    prof->mark(ar::qnn::Mark::ExecuteStart);
     const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers);
-    prof->mark(ar::qnn::Mark::ExecuteEnd);
     prof->recordQnn(model->lastProfile());
     prof->dumpOutput(g_outputDataBuffers[g_outputIdx]);
     if (!ok) {
         // still close the row, so a failed period shows up in the data
-        prof->mark(ar::qnn::Mark::RenderEnd);
         prof->endPeriod();
         return;
     }
@@ -381,7 +376,6 @@ void render(struct audio_ctx *ctx, void *user_data)
             ctx->audio_out[(frame * ctx->channels) + channel] = sample;
     }
 
-    prof->mark(ar::qnn::Mark::RenderEnd);
     prof->endPeriod();
 }
 

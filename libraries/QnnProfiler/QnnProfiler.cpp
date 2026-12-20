@@ -15,7 +15,7 @@ namespace ar {
         namespace {
 
             // bump when PeriodRow's layout changes meaning (field offsets are written anyway)
-            constexpr int kFormatVersion = 1;
+            constexpr int kFormatVersion = 2;  // 2: render()/execute() marks removed from PeriodRow
 
             // one entry per PeriodRow field: name, numpy-style type, unit, byte offset
             struct FieldDesc {
@@ -28,10 +28,6 @@ namespace ar {
 // for NumPy datatype comprehension
 #define ROW_FIELD(member, type, unit) { #member, type, unit, offsetof(PeriodRow, member) }
             const FieldDesc kFields[] = {
-                ROW_FIELD(renderStartNs, "u64", "ns"),
-                ROW_FIELD(executeStartNs, "u64", "ns"),
-                ROW_FIELD(executeEndNs, "u64", "ns"),
-                ROW_FIELD(renderEndNs, "u64", "ns"),
                 ROW_FIELD(cpu, "i32", "cpu"),
                 ROW_FIELD(qnn.quantizeNs, "u64", "ns"),
                 ROW_FIELD(qnn.graphExecuteNs, "u64", "ns"),
@@ -267,20 +263,18 @@ namespace ar {
             }
             // summary line
             const double budgetNs = 1e9 * periodSize_ / sampleRate_;
-            uint64_t maxRender = 0, sumRender = 0, maxGap = 0;
+            uint64_t maxExec = 0, sumExec = 0;
             unsigned over100 = 0;
-            
+
             for (unsigned i = 0; i < row_; ++i) {
-                const uint64_t t = rows_[i].renderEndNs - rows_[i].renderStartNs;
-                sumRender += t;
-                maxRender = std::max(maxRender, t);
+                const uint64_t t = rows_[i].qnn.graphExecuteNs;
+                sumExec += t;
+                maxExec = std::max(maxExec, t);
                 over100 += t > budgetNs;
-                if (i > 0)
-                    maxGap = std::max(maxGap, rows_[i].renderStartNs - rows_[i - 1].renderStartNs);
             }
-            printf("[profile] label=%s periods=%u budget_us=%.1f render_mean_us=%.1f render_max_us=%.1f over100=%u max_gap_us=%.1f\n",
+            printf("[profile] label=%s periods=%u budget_us=%.1f graph_execute_mean_us=%.1f graph_execute_max_us=%.1f over100=%u\n",
                     opts_.label.c_str(), row_, budgetNs / 1e3,
-                    row_ ? sumRender / 1e3 / row_ : 0.0, maxRender / 1e3, over100, maxGap / 1e3);
+                    row_ ? sumExec / 1e3 / row_ : 0.0, maxExec / 1e3, over100);
            
             return ok;
         }
@@ -289,25 +283,11 @@ namespace ar {
 
         // called in render() loop
 
-        void QnnProfiler::mark(Mark when) {
-            // TODO: this may be able to be optimized by representing mark timing in an array rather than struct fields
-            
-            if (!recording()) return;
-            const uint64_t t = ar::qnn::nowNs();
-            PeriodRow &r = rows_[row_];
-
-            switch (when) {
-                case Mark::RenderStart: r.renderStartNs = t; r.cpu = sched_getcpu(); break;
-                case Mark::ExecuteStart: r.executeStartNs = t; break;
-                case Mark::ExecuteEnd: r.executeEndNs = t; break;
-                case Mark::RenderEnd: r.renderEndNs = t; break;
-            }           
-        }
-
         // copies internal `QnnModel` and backend timing info, written to file in `finish()`
         void QnnProfiler::recordQnn(const CallProfile &lastProfile) {
             if (!recording()) return;
             PeriodRow &r = rows_[row_];
+            r.cpu = sched_getcpu();
             r.qnn = lastProfile;
         }
 

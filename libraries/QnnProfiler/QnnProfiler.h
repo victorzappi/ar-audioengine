@@ -22,26 +22,14 @@ namespace ar {
             std::string label;       // --label <name> (goes in metadata)
         };
 
-        //the format of a period row
+        // the format of a period row: the QnnModel / QNN timings of one execute()
+        // (render() itself is not timed; see the git tag profiler-render-marks for that version)
         struct PeriodRow {
-            uint64_t renderStartNs = 0;     // render() entry      → gaps between periods = scheduling (8)
-            uint64_t executeStartNs = 0;    // before QnnModel::execute() → input prep = this − renderStart (1)
-            uint64_t executeEndNs = 0;      // after QnnModel::execute()  → whole model call (2–6)
-            uint64_t renderEndNs = 0;       // render() exit       → output handling (7)
-            int32_t  cpu = 0;               // sched_getcpu()
-            ar::qnn::CallProfile qnn;   // copied from model.lastProfile()
+            int32_t  cpu = 0;               // sched_getcpu() when recordQnn() was called
+            ar::qnn::CallProfile qnn;       // copied from model.lastProfile()
         };
         // rows are written to the --times file with a raw fwrite
         static_assert(std::is_trivially_copyable_v<PeriodRow>, "PeriodRow must be trivially copyable");
-
-        // ExecuteStart/End surround QnnModel::execute() (quantize + graphExecute + event
-        // read), not core.graphExecute() alone (that is qnn.graphExecuteNs)
-        enum class Mark {
-            RenderStart,
-            ExecuteStart,
-            ExecuteEnd,
-            RenderEnd
-        };
 
         class QnnProfiler {
             public:
@@ -62,7 +50,6 @@ namespace ar {
 
                 // things used in render loop
 
-                void mark(Mark when);
                 void recordQnn(const CallProfile &lastProfile);
                 void dumpOutput(const float *out);
                 void endPeriod();
