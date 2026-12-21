@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
-// qnn_osc: batches a running amplitude/phase pair over a whole period into a
-// QNN model that approximates a sinusoidal oscillator, and writes the
-// result to every channel.
+// qnn_osc: batches a running phase (and optionally amplitude) over a whole
+// period into a QNN model that approximates a sinusoidal oscillator, and writes
+// the result to every channel. Two input layouts are accepted, read from the model:
+//   [period, 2]: (amplitude, phase) per sample; the model applies the amplitude
+//   [period, 1]: phase per sample; the amplitude is applied to the model output
 //
 // Unlike the other examples, the model isn't loaded from a fixed path in
 // the source -- it's passed at runtime via --qnn-model (plus --qnn-backend
@@ -53,6 +55,8 @@ std::unique_ptr<ar::qnn::QnnProfiler> prof;
 const uint32_t g_graphIdx = 0;
 const int g_inputIdx = 0;
 const int g_outputIdx = 0;
+// input features per sample, from the model's input shape: 2 = (amplitude, phase), 1 = phase
+uint32_t g_numFeatures = 0;
 
 // One flattened float buffer per input/output tensor of the graph.
 float **g_inputDataBuffers = nullptr;
@@ -296,20 +300,23 @@ int setup(struct audio_ctx *ctx, void *user_data)
 
     /*
         Make sure the model's IO dimensions are what we expect.
-        This specific project expects a model to take amplitude and phase inputs in batches of
-        period_size (i.e. dimension [period_size, 2]) and output an equal batch of samples
-        (i.e. dimension [period_size, 1]). This will vary depending on the model you use.
+        This specific project expects a model to take inputs in batches of period_size:
+        either amplitude and phase (dimension [period_size, 2]) or phase only
+        (dimension [period_size, 1]), and to output an equal batch of samples
+        (dimension [period_size, 1]). This will vary depending on the model you use.
     */
     const std::vector<uint32_t> &inDims = inputs[g_inputIdx].dims;
     const std::vector<uint32_t> &outDims = outputs[g_outputIdx].dims;
 
-    if (inDims.size() != 2 || inDims[0] != ctx->period_size || inDims[1] != 2) {
-        std::cerr << "Given model has incorrect input dimensions (expected [" << ctx->period_size << ", 2]): [ ";
+    if (inDims.size() != 2 || inDims[0] != ctx->period_size || (inDims[1] != 1 && inDims[1] != 2)) {
+        std::cerr << "Given model has incorrect input dimensions (expected [" << ctx->period_size
+                  << ", 2] or [" << ctx->period_size << ", 1]): [ ";
         for (uint32_t dim : inDims)
             std::cerr << dim << " ";
         std::cerr << "]\n";
         return EXIT_FAILURE;
     }
+    g_numFeatures = inDims[1];
     if (outDims.size() != 2 || outDims[0] != ctx->period_size || outDims[1] != 1) {
         std::cerr << "Given model has incorrect output dimensions (expected [" << ctx->period_size << ", 1]): [ ";
         for (uint32_t dim : outDims)
@@ -333,11 +340,7 @@ int setup(struct audio_ctx *ctx, void *user_data)
     phase_inc = 2.0f * M_PI * frequency / (float)(ctx->sample_rate);
 
     // warmup execution, because first execute on .bin files on GPU has unusually high latency:
-    for (size_t frame = 0; frame < ctx->period_size; ++frame) {
-        const size_t inputOffset = frame * 2; // 2 input features
-        g_inputDataBuffers[g_inputIdx][inputOffset] = 0.0f;
-        g_inputDataBuffers[g_inputIdx][inputOffset + 1] = 0.0f;
-    }
+    // (the input buffer is calloc'd, so it is already all zeros)
     const uint64_t warmupStart = ar::qnn::nowNs();
     const bool ok = model->execute(g_graphIdx, g_inputDataBuffers, g_outputDataBuffers);
     prof->setWarmupNs(ar::qnn::nowNs() - warmupStart);
@@ -349,13 +352,16 @@ int setup(struct audio_ctx *ctx, void *user_data)
 // The prof-> calls do nothing once the --profile window is over (or without --profile).
 void render(struct audio_ctx *ctx, void *user_data)
 {
-    // 1. write float inputs (amplitude, phase) into the input buffer, row-major:
-    //    the last dimension (2 features) varies fastest.
+    // 1. write float inputs into the input buffer, row-major (the features of one
+    //    sample are next to each other): (amplitude, phase) or phase only
+    float *in = g_inputDataBuffers[g_inputIdx];
     for (size_t frame = 0; frame < ctx->period_size; ++frame) {
-        const size_t inputOffset = frame * 2; // 2 input features
-        g_inputDataBuffers[g_inputIdx][inputOffset] = amplitude;
-        g_inputDataBuffers[g_inputIdx][inputOffset + 1] = phase;
-
+        if (g_numFeatures == 2) {
+            in[frame * 2] = amplitude;
+            in[frame * 2 + 1] = phase;
+        } else {
+            in[frame] = phase;
+        }
         phase = fmod(phase + phase_inc, 2.0f * M_PI);
     }
 
@@ -369,9 +375,11 @@ void render(struct audio_ctx *ctx, void *user_data)
         return;
     }
 
-    // 3. write the model outputs to the audio buffer (same sample to every channel)
+    // 3. write the model outputs to the audio buffer (same sample to every channel);
+    //    a phase-only model outputs a unit sine, so the amplitude is applied here
+    const float gain = (g_numFeatures == 1) ? amplitude : 1.0f;
     for (size_t frame = 0; frame < ctx->period_size; ++frame) {
-        const float sample = g_outputDataBuffers[g_outputIdx][frame];
+        const float sample = gain * g_outputDataBuffers[g_outputIdx][frame];
         for (unsigned int channel = 0; channel < ctx->channels; ++channel)
             ctx->audio_out[(frame * ctx->channels) + channel] = sample;
     }
