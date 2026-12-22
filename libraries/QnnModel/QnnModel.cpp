@@ -344,12 +344,13 @@ namespace ar
             if (iface)
             {
                 auto &core = iface->QNN_INTERFACE_VER_NAME;
+                if (hasPowerConfig && htpPerf.destroyPowerConfigId)
+                    htpPerf.destroyPowerConfigId(powerConfigId);
                 if (context && core.contextFree)
                     core.contextFree(context, nullptr);
                 if (profileHandle && core.profileFree)
                     core.profileFree(profileHandle);
-                if (hasPowerConfig && htpPerf.destroyPowerConfigId)
-                    htpPerf.destroyPowerConfigId(powerConfigId);
+               
                 if (backend && core.backendFree)
                     core.backendFree(backend);
                 if (logHandle && core.logFree)
@@ -500,20 +501,6 @@ namespace ar
                 return false;
             }
 
-            // htp power settings
-            if (p_->iface->backendId == QNN_BACKEND_ID_HTP && opts.htpPowerSetting == HtpPowerSettings::Performance) 
-            {
-                if (!p_->setupHtpPower(core))
-                {
-                    logMsg("setupHtpPower failed");
-                    return false;
-                }
-            }
-            else if (opts.htpPowerSetting == HtpPowerSettings::Performance || opts.htpPowerSetting == HtpPowerSettings::Default)
-            {
-                logMsg("Backend is not HTP, HTP power settings will be ignored");
-            }
-
             // --- create timing profiler (backend-specific)
             if (opts.profile != ProfileLevel::Off)
             {
@@ -528,8 +515,6 @@ namespace ar
                     return false;
                 }
             }
-
-
 
             // --- create the context + obtain graph metadata (source-specific) -
             QnnSystemContext_GraphInfo_t *graphs = nullptr;
@@ -611,6 +596,20 @@ namespace ar
             p_->inTensors.resize(numGraphs);
             p_->inConvert.resize(numGraphs);
             p_->outTensors.resize(numGraphs);
+
+            // htp power settings
+            if (p_->iface->backendId == QNN_BACKEND_ID_HTP && opts.htpPowerSetting == HtpPowerSettings::Performance) 
+            {
+                if (!p_->setupHtpPower(core))
+                {
+                    logMsg("setupHtpPower failed");
+                    return false;
+                }
+            }
+            else if (p_->iface->backendId != QNN_BACKEND_ID_HTP && (opts.htpPowerSetting != HtpPowerSettings::No_HTP))
+            {
+                logMsg("Backend is not HTP, HTP power settings will be ignored");
+            }
 
             for (uint32_t g = 0; g < numGraphs; ++g)
             {
