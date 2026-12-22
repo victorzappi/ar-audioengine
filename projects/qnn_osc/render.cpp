@@ -43,6 +43,7 @@ std::string systemLibraryPath;
 std::string modelPath;
 // QnnModel::load() options: QNN log level, QNN profiling level
 ar::qnn::LoadOptions loadOpts;
+std::string htpPowerName = "none"; // --htp-power as given, for the .meta file
 // QnnProfiler options: recording window, output directory, which files to write
 ar::qnn::ProfilerOptions profOpts;
 
@@ -101,6 +102,10 @@ void showHelp()
         << "                              QNN backend profiling level passed to load().\n"
         << "                              Defaults to off.\n"
         << "\n"
+        << "  --htp-power        <performance|default|none>\n"
+        << "                              HTP power vote passed to load() (HTP backend only).\n"
+        << "                              Defaults to none (no vote; QNN's own defaults).\n"
+        << "\n"
         << "  --profile          <SEC>    Record timestamps (and QNN profile events, see\n"
         << "                              --qnn-profile-level) for every period of the first\n"
         << "                              SEC seconds; prints a summary line at exit.\n"
@@ -139,6 +144,7 @@ void processCommandLine(char **argv)
         OPT_TIMES,
         OPT_LABEL,
         OPT_QNN_PROFILE_LEVEL,
+        OPT_HTP_POWER,
         OPT_PROJECT_HELP,
     };
 
@@ -157,6 +163,7 @@ void processCommandLine(char **argv)
         {"times", OPT_TIMES, OPTPARSE_NONE},
         {"label", OPT_LABEL, OPTPARSE_REQUIRED},
         {"qnn-profile-level", OPT_QNN_PROFILE_LEVEL, OPTPARSE_REQUIRED},
+        {"htp-power", OPT_HTP_POWER, OPTPARSE_REQUIRED},
         {"project-help", OPT_PROJECT_HELP, OPTPARSE_NONE},
         {0, 0, OPTPARSE_NONE}};
 
@@ -251,6 +258,21 @@ void processCommandLine(char **argv)
             }
             break;
         }
+        case OPT_HTP_POWER: {
+            const std::string power = opts.optarg;
+            if (power == "performance")
+                loadOpts.htpPowerSetting = ar::qnn::HtpPowerSettings::Performance;
+            else if (power == "default")
+                loadOpts.htpPowerSetting = ar::qnn::HtpPowerSettings::Default;
+            else if (power == "none")
+                loadOpts.htpPowerSetting = ar::qnn::HtpPowerSettings::No_HTP;
+            else {
+                fprintf(stderr, "invalid HTP power setting '%s' (must be performance, default or none)\n", opts.optarg);
+                std::exit(EXIT_FAILURE);
+            }
+            htpPowerName = power;
+            break;
+        }
         case OPT_PROJECT_HELP:
             showHelp();
             std::exit(EXIT_SUCCESS);
@@ -286,6 +308,7 @@ int setup(struct audio_ctx *ctx, void *user_data)
         return EXIT_FAILURE;
     }
     prof->setModelInfo(modelPath, backendPath, loadOpts.profile);
+    prof->addMetadata("htp_power", htpPowerName);
 
     model.reset(new ar::qnn::QnnModel(backendPath, modelPath, systemLibraryPath));
     const uint64_t loadStart = ar::qnn::nowNs();

@@ -36,14 +36,16 @@ namespace ar
         };
 
         enum class ProfileLevel { Off, Basic, Detailed };
+        enum class HtpPowerSettings { Performance, Default, No_HTP };
 
-        // TODO: HTP power settings
+        // TODO: expand HTP power settings
         // logLevel is the QNN log level: 1=ERROR, 2=WARN, 3=INFO, 4=VERBOSE,
         // 5=DEBUG.
         // ProfileLevel is a QNN timing profile level, off, basic, and detailed
         struct LoadOptions {
             int logLevel = 1;
             ProfileLevel profile = ProfileLevel::Off;
+            HtpPowerSettings htpPowerSetting = HtpPowerSettings::No_HTP;
         };
 
         // Bits of CallProfile::present: which QNN profile values were reported by the

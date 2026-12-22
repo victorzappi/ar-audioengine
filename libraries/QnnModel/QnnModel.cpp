@@ -33,6 +33,9 @@
 #include "System/QnnSystemDlc.h"
 #include "System/QnnSystemProfile.h"
 #include "HTP/QnnHtpProfile.h"
+#include "HTP/QnnHtpCommon.h"
+#include "HTP/QnnHtpDevice.h"
+#include "HTP/QnnHtpPerfInfrastructure.h"
 #include "CPU/QnnCpuCommon.h"
 
 // TODO: include RPC power settings, HTP power settings
@@ -258,6 +261,9 @@ namespace ar
             Qnn_BackendHandle_t backend = nullptr;
             Qnn_ContextHandle_t context = nullptr;
             Qnn_ProfileHandle_t profileHandle = nullptr;
+            QnnHtpDevice_PerfInfrastructure_t htpPerf = QNN_HTP_DEVICE_PERF_INFRASTRUCTURE_INIT;
+            uint32_t powerConfigId = 0;
+            bool hasPowerConfig = false;
 
             // .dlc source
             QnnSystemDlc_Handle_t dlc = nullptr;
@@ -278,10 +284,60 @@ namespace ar
 
             CallProfile lastProfile;
             bool loaded = false;
+            bool setupHtpPower(const QNN_INTERFACE_VER_TYPE &core);
 
             ~Impl() { teardown(); }
             void teardown();
         };
+
+        bool QnnModel::Impl::setupHtpPower(const QNN_INTERFACE_VER_TYPE &core)
+        {
+            
+
+            QnnDevice_Infrastructure_t infra = nullptr;
+            if (core.deviceGetInfrastructure(&infra) != QNN_SUCCESS || !infra) 
+            { logMsg("could not get device infrastructure!"); return false; }
+            auto *htpInfra = static_cast<QnnHtpDevice_Infrastructure_t *>(infra);
+            if (htpInfra->infraType != QNN_HTP_DEVICE_INFRASTRUCTURE_TYPE_PERF)
+            { logMsg("Infrastructure is not PERF"); return false; }
+            htpPerf = htpInfra->perfInfra;
+            if(htpPerf.createPowerConfigId(0, 0, &powerConfigId) != QNN_SUCCESS) 
+            { logMsg("Could not create powerConfigId"); return false; }
+            hasPowerConfig = true;
+            
+            QnnHtpPerfInfrastructure_PowerConfig_t dcvs = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+            dcvs.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_DCVS_V3;
+            auto &d = dcvs.dcvsV3Config;
+            
+            d.contextId =     powerConfigId;
+            d.setDcvsEnable = 1; d.dcvsEnable = 0;
+            d.powerMode =     QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_PERFORMANCE_MODE;
+            d.setSleepLatency=1; d.sleepLatency=40;
+            d.setSleepDisable=1; d.sleepDisable=1;
+            d.setBusParams  = 1;
+            d.busVoltageCornerMin = d.busVoltageCornerTarget = d.busVoltageCornerMax = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+            d.setCoreParams = 1;
+            d.coreVoltageCornerMin = d.coreVoltageCornerTarget = d.coreVoltageCornerMax = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+            
+            // lambda to apply power settings
+            auto apply = [&](const QnnHtpPerfInfrastructure_PowerConfig_t &cfg, const char *name)
+            {
+                const QnnHtpPerfInfrastructure_PowerConfig_t *cfgs[] = {&cfg, nullptr};
+                Qnn_ErrorHandle_t err = htpPerf.setPowerConfig(powerConfigId, cfgs);
+                if (err != QNN_SUCCESS) logMsg("setPowerConfig(%s) failed: %lu", name, (unsigned long)err);
+                return err == QNN_SUCCESS;
+            };
+
+            bool ok = apply(dcvs, "DCVS_V3");
+
+            QnnHtpPerfInfrastructure_PowerConfig_t rpcLat = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+            rpcLat.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_CONTROL_LATENCY;
+            rpcLat.rpcControlLatencyConfig = 100;
+            
+            ok &= apply(rpcLat, "RPC_CONTROL_LATENCY");
+
+            return ok;
+        }
 
         void QnnModel::Impl::teardown()
         {
@@ -292,6 +348,8 @@ namespace ar
                     core.contextFree(context, nullptr);
                 if (profileHandle && core.profileFree)
                     core.profileFree(profileHandle);
+                if (hasPowerConfig && htpPerf.destroyPowerConfigId)
+                    htpPerf.destroyPowerConfigId(powerConfigId);
                 if (backend && core.backendFree)
                     core.backendFree(backend);
                 if (logHandle && core.logFree)
@@ -301,6 +359,8 @@ namespace ar
             backend = nullptr;
             logHandle = nullptr;
             profileHandle = nullptr;
+            hasPowerConfig = false;
+            powerConfigId = 0;
 
             if (sysIface)
             {
@@ -438,6 +498,20 @@ namespace ar
             {
                 logMsg("backendCreate failed");
                 return false;
+            }
+
+            // htp power settings
+            if (p_->iface->backendId == QNN_BACKEND_ID_HTP && opts.htpPowerSetting == HtpPowerSettings::Performance) 
+            {
+                if (!p_->setupHtpPower(core))
+                {
+                    logMsg("setupHtpPower failed");
+                    return false;
+                }
+            }
+            else if (opts.htpPowerSetting == HtpPowerSettings::Performance || opts.htpPowerSetting == HtpPowerSettings::Default)
+            {
+                logMsg("Backend is not HTP, HTP power settings will be ignored");
             }
 
             // --- create timing profiler (backend-specific)
