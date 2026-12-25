@@ -258,7 +258,8 @@ CPU at its highest clock:
 ### Synchronized full-duplex start
 
 When the second stream starts, the DSP enables the capture Codec DMA interface, waits
-for the capture DMA's first word, and enables the playback interface 10 us later. So the
+for the capture DMA's first word, and enables the playback interface 10 us later (on an I2S
+port right away: see the RUBIK Pi 3 notes under "CPU-buffer route"). So the
 playback DMA starts on the same playback-codec frame tick relative to the capture DMA on
 every start. Enabled together, the two interfaces start at a random point of the codecs'
 20.8 us frame, and the playback DMA ends up one frame closer to or further from the capture
@@ -380,9 +381,14 @@ On an image without that rule, write 0 (as root) to `clkpm`, `l1_aspm` and `l0s_
 `--evl -m 7 -g`): 4-frame blocks for 7.9 s and 2-frame blocks for 9.9 s, 0 late and 0
 skipped periods, playback enabled 55 us after capture (aligned start), watermark 1 word.
 On the Rubik the playback DMA is still reading the end of a block's period when the capture
-period ends, and leaves it 10 or 31 us later (one or the other at each start, measured over
-32 starts on 2026-12-18): the engine waits for it before writing, and each block has one
-period plus 10 or 31 us. Until then the engine wrote the first period the playback DMA had
+period ends, and leaves it about 10 us later: the engine waits for it before writing, and each
+block has one period plus 10 us. The I2S port's playback side can start only at one point in
+each frame, about 11 us after each capture DMA word, so on I2S the engine asks for the
+playback interface right at the capture DMA's first word, not 10 us after it. With 10 us the
+enable landed within about 1 us of that point, and about half the starts came one frame late,
+with the playback DMA leaving the period 31 us after the capture period instead of 10 us
+(32 starts on 2026-12-18, 13 on 2026-12-25); right at the first word, 20 of 20 starts were
+the intended one (2026-12-25). Until 2026-12-18 the engine wrote the first period the playback DMA had
 not started, so that period changed with when `render()` ended: a `render()` ending within
 those 10 or 31 us gave 1 period of latency instead of 2, and one ending close to them made
 every block late (for the `nam` project, at some block sizes on about half the starts).
