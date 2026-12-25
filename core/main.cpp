@@ -56,10 +56,16 @@ enum { DIR_PLAYBACK = 0, DIR_CAPTURE = 1, NUM_DIRS = 2 };
 
 // the DSP starts capture first and playback this long after the capture DMA's first word,
 // so playback reads the same distance ahead of capture on every start. started together,
-// the two DMAs land one frame closer or further apart from one start to the next. 10 us is
-// about half a frame at 48 kHz: far from where the two codecs' frame ticks fall (within
-// 5 us of each other on the RB3 Gen 2)
+// the two DMAs land one frame closer or further apart from one start to the next. the
+// delay must keep the playback switch-on away from the points where playback can start:
+// - Codec DMA (RB3 Gen 2): 10 us, about half a frame at 48 kHz, far from where the two
+//   codecs' frame ticks fall (within 5 us of each other)
+// - I2S (RUBIK Pi 3): 0 us. the port's playback side can start only at one point in each
+//   frame, about 11 us after each capture DMA word, so a 10 us delay lands on it and about
+//   half the starts come one frame late. right after the capture word, every start is
+//   the intended one
 #define CPU_BUFFER_PLAYBACK_START_DELAY_US 10
+#define CPU_BUFFER_PLAYBACK_START_DELAY_US_I2S 0
 
 struct pcm_ctx {
     struct pcm *pcm;               // opened and started for the graph, never read or written
@@ -492,9 +498,9 @@ static void report_hw_ep_start_status(struct settings *settings)
 // written, is one period plus where the playback DMA is then:
 // - RB3 Gen 2 (Codec DMA): it has already left that period and reads one frame ahead, so
 //   one period less a frame
-// - RUBIK Pi 3 (I2S): it is still reading the end of that period and leaves it 10 or 31 us
-//   later (one or the other at each start), so one period plus 10 or 31 us. the loop
-//   waits for it to leave the period before writing
+// - RUBIK Pi 3 (I2S): it is still reading the end of that period and leaves it about
+//   10 us later, so one period plus 10 us. the loop waits for it to leave the period
+//   before writing
 // the period written must not depend on when render() ends: if it did (the first period
 // the playback DMA has not started), a render() that ends just as the playback DMA leaves
 // a period would have its block written late, at every block
@@ -511,6 +517,11 @@ struct cpu_buffer_stats {
 // periods lining up). < 0 on error (printed)
 static int cpu_buffer_enable(struct settings *settings)
 {
+    // I2S backends (MI2S-...) and Codec DMA backends need different delays (see above)
+    uint32_t delay_us = strstr(settings->playback.backend_name, "MI2S")
+                            ? CPU_BUFFER_PLAYBACK_START_DELAY_US_I2S
+                            : CPU_BUFFER_PLAYBACK_START_DELAY_US;
+
     if (set_agm_hw_ep_cpu_buffer(settings->playback.frontend_name, settings->playback.backend_name,
                                  false, true, settings->playback.dma_watermark) != 0 ||
         set_agm_hw_ep_cpu_buffer(settings->capture.frontend_name, settings->capture.backend_name,
@@ -518,11 +529,11 @@ static int cpu_buffer_enable(struct settings *settings)
         return -1;
     if (set_agm_hw_ep_sync_start(settings->playback.frontend_name, settings->playback.backend_name,
                                  false, 1, 2, HW_EP_SYNC_ALIGN_SOURCE,
-                                 CPU_BUFFER_PLAYBACK_START_DELAY_US) != 0)
+                                 delay_us) != 0)
         return -1;
     if (set_agm_hw_ep_sync_start(settings->capture.frontend_name, settings->capture.backend_name,
                                  true, 1, 2, HW_EP_SYNC_ALIGN_SOURCE,
-                                 CPU_BUFFER_PLAYBACK_START_DELAY_US) != 0) {
+                                 delay_us) != 0) {
         // don't leave playback waiting for a capture endpoint that never joins
         set_agm_hw_ep_sync_start(settings->playback.frontend_name, settings->playback.backend_name,
                                  false, 0, 0, HW_EP_SYNC_ALIGN_NONE, 0);
