@@ -131,6 +131,10 @@ cmake -B build -DCMAKE_BUILD_TYPE=Debug
 
 # Custom board-specific config file paths
 cmake -B build -DMIXER_PATHS=/path/to/mixer_paths.xml -DBACKEND_CONF_FILE=/path/to/backend_conf.xml -DCARDS_CONF_FILE=/path/to/card-defs.xml
+
+# Without the EVL (Xenomai 4) route, for an SDK that has no libevl headers.
+# The engine then runs only with --no-evl
+cmake -B build -DEVL=OFF
 ```
 
 If not passed, the default configuration XML files will target the [Qualcomm RB3 Gen 2](https://www.qualcomm.com/developer/hardware/rb3-gen-2-development-kit) board.\
@@ -144,9 +148,9 @@ cmake --build build --target clean
 
 ### Cross-compilation
 
-Source the Qualcomm SDK environment, then pass the CMake toolchain file:
+Source the environment of the SDK built with the QLI 2.1 Xenomai image, then pass the CMake toolchain file:
 ```bash
-source /opt/qcom-wayland/1.6/environment-setup-armv8-2a-qcom-linux
+source /opt/qcom-wayland/2.1-xenomai/environment-setup-armv8-2a-qcom-linux
 cmake -B build -DCMAKE_TOOLCHAIN_FILE="$OE_CMAKE_TOOLCHAIN_FILE" -DPROJECT_PATH=projects/sine
 cmake --build build
 ```
@@ -192,13 +196,28 @@ the Codec DMAs run in. Both backends must have the same rate.
 | `-c`, `--virtual-card` | Virtual card number | `100` |
 | `-s`, `--physical-card` | Physical card number | `0` |
 | `-p`, `--period-size` | The block: frames per Codec DMA period, both streams | `960` |
-| `-m`, `--cpu-affinity` | Pin the audio thread to this 0-based CPU index | unset (no affinity) |
-| `-g`, `--performance-governor` | Force every online CPU's scaling governor to `performance` for the run, restored on exit | `off` |
-| `--evl` | Run the audio thread out-of-band under EVL (Xenomai 4); needs a build with `-DEVL=ON` | `off` |
+| `-m`, `--cpu-affinity` | Pin the audio thread to this 0-based CPU index | `7` |
+| `--no-cpu-affinity` | Don't choose a CPU for the audio thread | |
+| `-g`, `--performance-governor` | Force every online CPU's scaling governor to `performance` for the run, restored on exit | `on` |
+| `--no-performance-governor` | Leave the governors as they are | |
+| `--evl` | Run the audio thread out-of-band under EVL (Xenomai 4) | `on` |
+| `--no-evl` | Run the audio thread under Linux, without EVL | |
 | `-h`, `--help` | Print help and exit | |
 | `--verbose` | Print engine diagnostics (device/graph setup, mixer ctls, CPU pinning, DMA addresses...) | `off` |
 
-`--performance-governor` needs write access to
+The audio thread runs under EVL, on CPU 7 (isolated from Linux on the QLI 2.1 Xenomai images)
+and with every CPU at its highest clock, so that Linux doesn't delay short blocks (see
+"CPU-buffer route"). If the kernel or the build has no EVL, the engine stops and says so: it never falls
+back to Linux by itself. Two kinds of project may need other settings:
+
+- **System calls in `render()`**, as GPU and NPU inference may make: under EVL each one moves
+  the audio thread back to Linux for that call (an in-band switch, counted at exit). Compare
+  with `--no-evl`.
+- **Threads started in `setup()`**, as ONNX Runtime can: they inherit the audio thread's CPU
+  and priority, unless the project sets them itself. Use `--no-evl --no-cpu-affinity`: with
+  EVL, the audio thread always stays on one CPU, the one it started on.
+
+The performance governor needs write access to
 `/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor` (root, or matching
 udev/permission setup) to actually take effect. If a CPU's governor isn't
 writable (or has no cpufreq driver), it's skipped with a warning — the flag
@@ -248,11 +267,10 @@ Graph key values can be passed as strings (e.g., `SPEAKER` for playback,
 
 ### Example
 
-4-frame blocks (83 us at 48 kHz), the audio thread on the isolated CPU 7 under EVL, every
-CPU at its highest clock:
+4-frame blocks (83 us at 48 kHz):
 
 ```bash
-./build/ar_audioengine --evl -m 7 -g -p 4
+./build/ar_audioengine -p 4
 ```
 
 ### Synchronized full-duplex start
@@ -283,7 +301,7 @@ playback ticks. See "CPU-buffer route" for how to turn it on.
 bus errors each DMA had.
 
 ```bash
-AE_START_STATUS=1 ./build/ar_audioengine --evl -m 7 -g -p 4
+AE_START_STATUS=1 ./build/ar_audioengine -p 4
 ```
 
 Without the AGM branch
@@ -345,9 +363,10 @@ Besides the custom firmware with the CPU-buffer change, this needs:
   put it in `updates/` as above.
 - **The backend config** for the channels and rate. The engine also checks the channel
   counts against what the firmware reports.
-- **`--evl`**, with the audio thread on an isolated CPU (`-m`). Without EVL the loop polls
-  in a busy wait, and Linux still interrupts it now and then.
-- **`-g`**, the `performance` governor. The out-of-band audio thread may not count as load
+- **EVL** (on by default), with the audio thread on an isolated CPU (`-m`, CPU 7 by default).
+  Without EVL (`--no-evl`) the loop polls in a busy wait, and Linux still interrupts it now
+  and then.
+- **The `performance` governor** (`-g`, on by default). The out-of-band audio thread may not count as load
   for the default `schedutil` governor, which can then leave its CPU at a low clock.
 
 **Buffer layout.** The engine takes the layout from what the firmware reports, so the same
@@ -418,7 +437,7 @@ the speaker outputs are on the interposer). Built with
 `-DPROJECT_PATH=projects/latency_tester`:
 
 ```bash
-./build/ar_audioengine --evl -m 7 -g -p 2
+./build/ar_audioengine -p 2
 ```
 
 With the speaker 1 cm from the mic, one run of 10 s per block size (8 pulses each), the
@@ -522,7 +541,7 @@ static void onMessage(oscpkt::Message *msg, const char *from, void *arg)
 - `OscReceiver` and `UdpServer` call back from their own thread, which has normal priority
   and stays off the audio thread's CPU. Pass values on to `render()` through atomics.
 - `OscSender` and `UdpClient` can send from `render()`: `send()` only puts the message in a
-  queue, with no system call (so no in-band switch with `--evl`), and another thread sends it.
+  queue, with no system call (so no in-band switch), and another thread sends it.
 
 `projects/osc_control` is a complete example, with messages in both directions. The headers
 in `libraries/Osc` and `libraries/Udp` describe every function.
