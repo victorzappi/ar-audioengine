@@ -325,12 +325,47 @@ void cleanup(struct audio_ctx *ctx, void *user_data)
 
 You can add additional `.cpp` and `.h` files in your project folder — they will be compiled and the folder will be in the include path.
 
+### Network control: OSC and UDP
+
+Two libraries, available to every project, connect it to the network: `Osc` sends and
+receives Open Sound Control messages (for example from Pure Data or a phone app), and `Udp`
+does the same with raw UDP packets.
+
+```cpp
+#include "OscReceiver.h"
+#include <atomic>
+
+static OscReceiver receiver;
+static std::atomic<float> drive{0.5f};
+
+// runs on the receiver's own thread, once per message
+static void onMessage(oscpkt::Message *msg, const char *from, void *arg)
+{
+    float value;
+    if (msg->match("/drive").popNumber(value).isOkNoMoreArgs())
+        drive = value;
+}
+
+// in setup():    if (receiver.setup(7562, onMessage) != 0) return -1;
+// in render():   float d = drive;
+// in cleanup():  receiver.stop();
+```
+
+- `OscReceiver` and `UdpServer` call back from their own thread, which has normal priority
+  and stays off the audio thread's CPU. Pass values on to `render()` through atomics.
+- `OscSender` and `UdpClient` can send from `render()`: `send()` only puts the message in a
+  queue, with no system call, and another thread sends it.
+
+`projects/osc_control` is a complete example, with messages in both directions. The headers
+in `libraries/Osc` and `libraries/Udp` describe every function.
+
 ## Dependencies
 
 - [TinyALSA](https://github.com/tinyalsa/tinyalsa) — PCM and mixer interface
 - [Expat](https://github.com/libexpat/libexpat) — XML parsing for backend configuration
 - [AudioReach/AGM](https://github.com/Audioreach) — Audio Graph Manager libraries and headers
 - POSIX threads (pthread)
+- [oscpkt](http://gruntthepeon.free.fr/oscpkt/) — OSC message parsing (bundled in `libraries/Osc`, zlib license)
 
 ## License
 
