@@ -8,11 +8,16 @@ add_library(Fir STATIC Fir/Fir.cpp)
 target_include_directories(Fir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Fir)
 target_link_libraries(libraries INTERFACE Fir)
 
-# UDP needs only sockets and threads, so it is always built too
+# UDP and OSC need only sockets and threads, so they are always built too
 add_library(Udp STATIC Udp/UdpServer.cpp Udp/UdpClient.cpp Udp/UdpThread.cpp)
 target_include_directories(Udp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Udp)
 target_link_libraries(Udp PUBLIC pthread)
 target_link_libraries(libraries INTERFACE Udp)
+
+add_library(Osc STATIC Osc/OscReceiver.cpp Osc/OscSender.cpp)
+target_include_directories(Osc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Osc)
+target_link_libraries(Osc PUBLIC Udp)
+target_link_libraries(libraries INTERFACE Osc)
 
 if(ADD_LIBSNDFILE)
     add_library(AudioFile STATIC AudioFile/AudioFileUtilities.cpp)
