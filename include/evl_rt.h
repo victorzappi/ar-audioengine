@@ -7,10 +7,10 @@
 #ifndef EVL_RT_H
 #define EVL_RT_H
 
-// EVL (Xenomai 4) route for the audio thread, selected with --evl. compiled in with
-// the EVL CMake option; libevl is loaded with dlopen() only when the route is used,
-// so the same binary also runs on boards without EVL. without the CMake option,
-// evl_rt_init() fails and the other functions do nothing.
+// EVL (Xenomai 4) route for the audio thread, on by default (--no-evl turns it off).
+// compiled in with the EVL CMake option, also on by default; libevl is loaded with
+// dlopen() only when the route is used, so the same binary also runs on boards without
+// EVL. without the CMake option, evl_rt_init() fails and the other functions do nothing.
 
 // load libevl and check that the running kernel has the EVL core. call once,
 // before the audio thread starts. returns 0, or -1 (error printed) if EVL is not

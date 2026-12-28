@@ -39,11 +39,11 @@ struct settings {
     // shared across both directions
     unsigned int virtual_card;     // CLI -c
     unsigned int physical_card;    // CLI -s
-    int cpu_affinity;              // CLI -m; unset (no affinity) by default -- see
-                                   // CPU_AFFINITY_UNSET in cpu_perf.h
-    bool force_performance_governor; // CLI -g; defaults off
-    bool evl;                      // CLI --evl; defaults off. the audio thread runs out-of-band
-                                   // under EVL (Xenomai 4)
+    int cpu_affinity;              // CLI -m / --no-cpu-affinity; defaults to CPU 7. unset (no
+                                   // affinity) is CPU_AFFINITY_UNSET in cpu_perf.h
+    bool force_performance_governor; // CLI -g / --no-performance-governor; defaults on
+    bool evl;                      // CLI --evl / --no-evl; defaults on. the audio thread runs
+                                   // out-of-band under EVL (Xenomai 4)
     bool verbose;                  // CLI --verbose; defaults off (engine prints only
                                     // the startup banner; pass --verbose for full diagnostics)
 

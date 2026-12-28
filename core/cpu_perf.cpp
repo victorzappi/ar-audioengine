@@ -4,7 +4,7 @@
  */
 
 // CPU affinity for the audio thread, and best-effort forcing/restoring of
-// the "performance" cpufreq governor. Both are opt-in (see cpu_perf.h).
+// the "performance" cpufreq governor. Both can be turned off (see cpu_perf.h).
 
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   // pthread_attr_setaffinity_np, CPU_ZERO/CPU_SET are GNU extensions

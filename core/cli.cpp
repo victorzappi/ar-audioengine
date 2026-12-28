@@ -21,6 +21,7 @@
 
 #define DEFAULT_PLAYBACK_MIXER_PATH "speaker"
 #define DEFAULT_CAPTURE_MIXER_PATH "speaker-mic"
+#define DEFAULT_CPU_AFFINITY 7  // the CPU isolated from Linux on the QLI 2.1 Xenomai images
 
 // ---------------------------------------------------------------------------
 // defaults
@@ -32,9 +33,9 @@ void init_settings(struct settings *settings)
     // shared across both directions
     settings->virtual_card = 100;
     settings->physical_card = 0;
-    settings->cpu_affinity = CPU_AFFINITY_UNSET;
-    settings->force_performance_governor = false;
-    settings->evl = false;
+    settings->cpu_affinity = DEFAULT_CPU_AFFINITY;
+    settings->force_performance_governor = true;
+    settings->evl = true;
     settings->verbose = false;
     settings->user_argv = nullptr;  // populated by parse_cli
 
@@ -155,10 +156,13 @@ static void print_usage(const char *argv0)
     fprintf(stderr, "-c | --virtual-card <card num>         The virtual card number that contains the frontend device\n");
     fprintf(stderr, "-s | --physical-card <card num>        The physical card number that contains the backend device\n");
     fprintf(stderr, "-p | --period-size <size>              The block: frames per Codec DMA period, playback and capture\n");
-    fprintf(stderr, "-m | --cpu-affinity <cpu index>        Pin the audio thread to this 0-based CPU index (default: unset, no affinity)\n");
-    fprintf(stderr, "-g | --performance-governor             Force every online CPU's scaling governor to 'performance' for the duration of the audio thread (default off)\n");
+    fprintf(stderr, "-m | --cpu-affinity <cpu index>        Pin the audio thread to this 0-based CPU index (default: %d)\n", DEFAULT_CPU_AFFINITY);
+    fprintf(stderr, "     --no-cpu-affinity                  Don't choose a CPU for the audio thread (under EVL it stays on the one it starts on)\n");
+    fprintf(stderr, "-g | --performance-governor             Force every online CPU's scaling governor to 'performance' for the duration of the audio thread (default on)\n");
+    fprintf(stderr, "     --no-performance-governor          Leave the CPUs' scaling governors as they are\n");
     fprintf(stderr, "-h | --help                            Print this help and exit\n");
-    fprintf(stderr, "     --evl                              Run the audio thread out-of-band under EVL (Xenomai 4); needs a build with -DEVL=ON (default off)\n");
+    fprintf(stderr, "     --evl                              Run the audio thread out-of-band under EVL (Xenomai 4); needs a build with -DEVL=ON (default on)\n");
+    fprintf(stderr, "     --no-evl                           Run the audio thread under Linux, without EVL\n");
     fprintf(stderr, "     --verbose                          Print engine diagnostics (device/graph setup, mixer ctls, CPU pinning...); default off, only the startup banner is printed\n");
     fprintf(stderr, "\nChannels and rate come from the backend config (" BACKEND_CONF_FILE "): the Codec DMAs' format.\n");
     fprintf(stderr, "\nAny unrecognized options and trailing arguments are forwarded to the project\n");
@@ -217,6 +221,9 @@ int parse_cli(int argc, char **argv, struct settings *settings)
     enum {
         OPT_VERBOSE = 256,
         OPT_EVL,
+        OPT_NO_EVL,
+        OPT_NO_CPU_AFFINITY,
+        OPT_NO_GOVERNOR,
         OPT_PB_WATERMARK,
         OPT_CAP_WATERMARK,
     };
@@ -257,6 +264,9 @@ int parse_cli(int argc, char **argv, struct settings *settings)
         // would otherwise emit a stray NUL and hide the short flags listed after them
         { "verbose",                 OPT_VERBOSE,          OPTPARSE_NONE     },
         { "evl",                     OPT_EVL,              OPTPARSE_NONE     },
+        { "no-evl",                  OPT_NO_EVL,           OPTPARSE_NONE     },
+        { "no-cpu-affinity",         OPT_NO_CPU_AFFINITY,  OPTPARSE_NONE     },
+        { "no-performance-governor", OPT_NO_GOVERNOR,      OPTPARSE_NONE     },
         { "playback-watermark",      OPT_PB_WATERMARK,     OPTPARSE_REQUIRED },
         { "capture-watermark",       OPT_CAP_WATERMARK,    OPTPARSE_REQUIRED },
         { 0, 0, OPTPARSE_NONE }
@@ -306,6 +316,15 @@ int parse_cli(int argc, char **argv, struct settings *settings)
             break;
         case OPT_EVL:
             settings->evl = true;
+            break;
+        case OPT_NO_EVL:
+            settings->evl = false;
+            break;
+        case OPT_NO_CPU_AFFINITY:
+            settings->cpu_affinity = CPU_AFFINITY_UNSET;
+            break;
+        case OPT_NO_GOVERNOR:
+            settings->force_performance_governor = false;
             break;
         case OPT_PB_WATERMARK:
             if (sscanf(opts.optarg, "%u", &settings->playback.dma_watermark) != 1) {

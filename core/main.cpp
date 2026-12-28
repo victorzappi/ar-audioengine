@@ -6,8 +6,8 @@
 /*ar_audioengine
 real-time audioreach-based audio engine
 
-usage (QLI 2.1, 4-frame blocks, audio thread on CPU 7 under EVL, performance governor):
-./ar_audioengine --evl -m 7 -g -p 4
+usage (QLI 2.1, 4-frame blocks):
+./ar_audioengine -p 4
 
 configure, build and clean commands in CMakeLists.txt
 */
@@ -80,8 +80,8 @@ std::atomic_int should_stop(0);
 // file-scope so sig_handler (fixed OS callback signature) can read it too.
 static bool g_verbose = false;
 
-// EVL route (--evl): set once in main(), after EVL has been found. file-scope so
-// the CPU-buffer loop can read it
+// EVL route (on by default, off with --no-evl): set once in main(), after EVL has been
+// found. file-scope so the CPU-buffer loop can read it
 static bool g_evl = false;
 
 // ---------------------------------------------------------------------------
@@ -823,10 +823,11 @@ int main(int argc, char **argv)
     set_agm_mixer_verbose(settings.verbose);
     set_cpu_perf_verbose(settings.verbose);
 
-    // EVL route: check for EVL before opening anything, so that --evl fails cleanly
-    // on boards without it
+    // EVL route: check for EVL before opening anything, so that the engine fails cleanly
+    // on boards without it. there is no silent fallback to Linux scheduling
     if (settings.evl) {
         if (evl_rt_init() < 0) {
+            fprintf(stderr, "to run the audio thread under Linux, without EVL, pass --no-evl\n");
             cleanup_settings(&settings);
             return EXIT_FAILURE;
         }
